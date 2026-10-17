@@ -6,9 +6,11 @@ from unittest import mock
 
 import numpy as np
 
-from cctv_ai.rules import AlertManager, CameraRules
+from cctv_ai.alerts import AlertManager
+from cctv_ai.camera_config import CameraRules
 from cctv_ai.tracking import Track
-from cctv_ai.worker import CameraWorker, FrameSource, is_live_source, mask_credentials
+from cctv_ai.frame_source import FrameSource, is_live_source, mask_credentials
+from cctv_ai.pipeline import CameraWorker
 from tests.synthetic import GATE, TOTAL_FRAMES, BlobDetector, write_walk_and_stand_video
 
 
@@ -179,7 +181,7 @@ class PipelineOnVideoTest(unittest.TestCase):
     def test_live_source_reconnects_after_stream_drop(self):
         # Treat the clip as a live stream: reaching its end looks like a dropped camera,
         # so the worker must release, wait, re-open and keep going until max_frames.
-        with mock.patch("cctv_ai.worker.is_live_source", return_value=True):
+        with mock.patch("cctv_ai.frame_source.is_live_source", return_value=True):
             worker = CameraWorker("live", self.video, [BlobDetector()], width=0, every_n=2,
                                   max_frames=TOTAL_FRAMES + 30, reconnect_delay=0.05)
             worker.run()
@@ -188,7 +190,7 @@ class PipelineOnVideoTest(unittest.TestCase):
         self.assertIsNone(worker.last_error)  # cleared once the re-open succeeded
 
     def test_live_source_that_never_opens_keeps_retrying_until_stopped(self):
-        with mock.patch("cctv_ai.worker.is_live_source", return_value=True):
+        with mock.patch("cctv_ai.frame_source.is_live_source", return_value=True):
             worker = CameraWorker("dead", str(Path(self.tmp.name) / "nope.mp4"), [BlobDetector()],
                                   width=0, reconnect_delay=0.05)
             worker.start()

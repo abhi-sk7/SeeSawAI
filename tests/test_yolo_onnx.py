@@ -113,21 +113,30 @@ class ModelFileTest(unittest.TestCase):
         from cctv_ai import detectors as detectors_module
         with mock.patch.object(YoloOnnxDetector, "available", return_value=False), \
              mock.patch.object(detectors_module, "discover_custom_models", return_value={}):
-            detectors = build_detectors(faces=False, live=True)
+            detectors = build_detectors(faces=False, live=True, features={"person"})
         self.assertEqual([type(d) for d in detectors], [PersonDetector])
 
     def test_detector_preference(self):
         from cctv_ai import detectors as detectors_module
         with mock.patch.object(detectors_module, "discover_custom_models", return_value={}):
             with mock.patch.object(YoloOnnxDetector, "available", return_value=True):
-                self.assertEqual([type(d) for d in build_detectors(prefer="hog")], [PersonDetector])
+                self.assertEqual([type(d) for d in build_detectors(prefer="hog", features={"person"})],
+                                 [PersonDetector])
             with mock.patch.object(YoloOnnxDetector, "available", return_value=False), \
                  mock.patch("cctv_ai.detectors.yolo_onnx.find_model", return_value=None):
                 with self.assertRaises(FileNotFoundError):
-                    build_detectors(prefer="yolo")
-                self.assertEqual([type(d) for d in build_detectors(prefer="auto")], [PersonDetector])
+                    build_detectors(prefer="yolo", features={"person"})
+                self.assertEqual([type(d) for d in build_detectors(prefer="auto", features={"person"})],
+                                 [PersonDetector])
             with self.assertRaises(ValueError):
                 build_detectors(prefer="magic")
+
+    def test_fire_smoke_falls_back_to_the_built_in_detector(self):
+        from cctv_ai import detectors as detectors_module
+        from cctv_ai.detectors import FireSmokeCvDetector
+        with mock.patch.object(YoloOnnxDetector, "available", return_value=False),              mock.patch.object(detectors_module, "discover_custom_models", return_value={}):
+            built = build_detectors(live=True, features={"person", "fire_smoke"})
+        self.assertEqual([type(d) for d in built], [PersonDetector, FireSmokeCvDetector])
 
     def test_custom_models_are_discovered_from_names_files(self):
         from cctv_ai.detectors.yolo_onnx import custom_model_available, discover_custom_models

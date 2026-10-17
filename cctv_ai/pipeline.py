@@ -1,183 +1,49 @@
-"""Real-time pipeline per camera: frame source -> detectors -> tracker -> rules -> alerts.
+"""One camera, end to end: frames -> detectors -> tracker -> feature rules -> alerts -> picture.
 
-The same worker handles a video file, a webcam index, a DroidCam / IP Webcam URL or an
-RTSP stream. Files are read frame by frame with media timestamps, so tests are
-deterministic. Live streams are read by a background thread that keeps only the newest
-frame, so slow detection never builds up lag behind the camera.
+    frame_source.py   gets the frames
+    detectors/        find the objects in a frame
+    tracking.py       gives each object a stable id across frames
+    features/         the 15 feature rules decide what matters
+    rule_engine.py    runs them and raises the alerts
+    this file         glues it together and draws the result
+
+Two ways of running, and the difference matters on a slow machine:
+
+  files (an uploaded video)   detection runs inline, every `every_n`-th frame. Deterministic:
+                              the same clip always gives the same alerts at the same times.
+  live cameras and phones     detection runs in its own thread on whatever the newest frame
+                              is, while the main loop keeps grabbing and drawing frames at
+                              full speed. The picture stays smooth and current even when one
+                              round of detection takes half a second, which is what makes
+                              the phone stream watchable on a weak CPU. Boxes are drawn from
+                              the most recent finished detection, so they lag by that much -
+                              the header shows exactly how long detection is taking.
 """
 from __future__ import annotations
 
-import os
-import re
-import sys
+import statistics
 import threading
 import time
 import traceback
 from collections import deque
 from pathlib import Path
-from typing import Callable, Deque, Dict, List, Optional
+from typing import Callable, Deque, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
 
+from .alerts import Alert, AlertManager
+from .camera_config import CameraRules
 from .detectors.base import BaseDetector, Detection
 from .features import default_features, filter_detections
-from .rules import ZONE_COLORS, Alert, AlertManager, CameraRules, RuleEngine
+from .frame_source import FrameSource, is_live_source, mask_credentials
+from .rule_engine import RuleEngine
 from .tracking import IouTracker, Track
+from .zones import ZONE_COLORS
 
 FONT = cv2.FONT_HERSHEY_SIMPLEX
-_CRED_RE = re.compile(r"://[^/@]+@")
-
-
-def mask_credentials(source) -> str:
-    """rtsp://user:pass@host -> rtsp://***@host for logs and API output."""
-    return _CRED_RE.sub("://***@", str(source))
-
-
-def is_live_source(source) -> bool:
-    if isinstance(source, int):
-        return True
-    text = str(source).strip().lower()
-    return text.isdigit() or text.startswith(("rtsp://", "rtmp://", "http://", "https://", "udp://", "tcp://"))
-
-
-class FrameSource:
-    """Opens any source OpenCV understands and hands out frames.
-
-    realtime=True (default for live sources) reads in a background thread and returns
-    only the newest frame. realtime=False (default for files) returns every frame in order.
-    """
-
-    def __init__(self, source, realtime: Optional[bool] = None, reconnect_delay: float = 3.0, read_timeout: float = 5.0):
-        text = str(source).strip()
-        self.source = int(text) if text.isdigit() else source
-        self.is_live = is_live_source(self.source)
-        self.realtime = self.is_live if realtime is None else bool(realtime)
-        self.reconnect_delay = float(reconnect_delay)
-        self.read_timeout = float(read_timeout)
-        self.cap: Optional[cv2.VideoCapture] = None
-        self.fps = 0.0
-        self.width = 0
-        self.height = 0
-        self.frame_count = 0  # files only
-        self._generation = 0
-        self._thread: Optional[threading.Thread] = None
-        self._stop = threading.Event()
-        self._lock = threading.Lock()
-        self._new = threading.Event()
-        self._latest: Optional[np.ndarray] = None
-        self._failed = False
-
-    @property
-    def is_open(self) -> bool:
-        # Only "released or never opened" counts as closed. End of stream is reported by
-        # read() returning None, so the caller decides whether to reconnect or stop.
-        return self.cap is not None
-
-    def open(self) -> bool:
-        self.release()
-        self._generation += 1
-        self._failed = False
-        self._latest = None
-        self._stop = threading.Event()
-        self._new = threading.Event()
-
-        cap = None
-        if isinstance(self.source, int):
-            if sys.platform.startswith("win"):
-                cap = cv2.VideoCapture(self.source, cv2.CAP_DSHOW)
-                if not cap.isOpened():
-                    cap.release()
-                    cap = None
-            if cap is None:
-                cap = cv2.VideoCapture(self.source)
-        else:
-            if str(self.source).lower().startswith("rtsp://"):
-                # TCP transport avoids the grey/corrupted frames UDP gives on Wi-Fi
-                os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
-            cap = cv2.VideoCapture(str(self.source))
-
-        if not cap.isOpened():
-            cap.release()
-            return False
-        if self.is_live:
-            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-
-        self.cap = cap
-        self.fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
-        self.width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
-        self.height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
-        self.frame_count = 0 if self.is_live else max(0, int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0))
-
-        if self.realtime:
-            self._thread = threading.Thread(
-                target=self._reader,
-                args=(cap, self._stop, self._new, self._generation),
-                name="frame-reader",
-                daemon=True,
-            )
-            self._thread.start()
-        return True
-
-    def _reader(self, cap, stop: threading.Event, new: threading.Event, generation: int) -> None:
-        try:
-            while not stop.is_set():
-                ok, frame = cap.read()
-                if not ok:
-                    if generation == self._generation:
-                        self._failed = True
-                    break
-                if generation != self._generation:
-                    break
-                with self._lock:
-                    self._latest = frame
-                new.set()
-        finally:
-            cap.release()
-            new.set()
-
-    def read(self) -> Optional[np.ndarray]:
-        if self.cap is None:
-            return None
-        if not self.realtime:
-            ok, frame = self.cap.read()
-            if not ok:
-                self._failed = True
-                return None
-            return frame
-
-        deadline = time.monotonic() + self.read_timeout
-        while True:
-            with self._lock:
-                frame = self._latest
-                self._latest = None
-                self._new.clear()
-            if frame is not None:
-                return frame
-            if self._failed:
-                return None
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return None
-            self._new.wait(remaining)
-
-    def frame_time(self, frame_no: int) -> float:
-        """Pipeline clock: media time for files, wall time for live streams."""
-        if self.is_live or self.fps <= 0:
-            return time.time()
-        return frame_no / self.fps
-
-    def release(self) -> None:
-        self._stop.set()
-        thread, self._thread = self._thread, None
-        if thread is not None:
-            if thread is not threading.current_thread():
-                thread.join(timeout=3.0)
-            self.cap = None  # the reader thread releases the capture itself
-            return
-        if self.cap is not None:
-            self.cap.release()
-        self.cap = None
+PEOPLE_SMOOTHING = 5      # detection rounds the people counter is smoothed over
+FLAG_SECONDS = 4.0        # how long a box stays red after its alert
 
 
 class CameraWorker:
@@ -201,6 +67,7 @@ class CameraWorker:
         jpeg_quality: int = 80,
         pace: bool = False,
         record_path: Optional[str | Path] = None,
+        detect_async: Optional[bool] = None,
     ):
         self.camera_id = str(camera_id)
         self.source = source
@@ -209,10 +76,13 @@ class CameraWorker:
         # explicit None checks: an empty AlertManager has len() == 0 and must still be reused
         self.alerts = alert_manager if alert_manager is not None else AlertManager(cooldown_seconds=self.rules.cooldown_seconds)
         self.engine = RuleEngine(self.rules, self.alerts)
-        self.tracker = tracker if tracker is not None else IouTracker()
+        # one missed detection round should not make a person vanish from the count
+        self.tracker = tracker if tracker is not None else IouTracker(report_misses=1)
         self.every_n = max(1, int(every_n))
         self.width = int(width) if width else 0
         self.realtime = realtime
+        # live sources detect on a second thread so a slow CPU never stalls the picture
+        self.detect_async = is_live_source(source) if detect_async is None else bool(detect_async)
         self.on_frame = on_frame
         self.max_frames = int(max_frames) if max_frames else None
         self.reconnect = bool(reconnect)
@@ -229,6 +99,8 @@ class CameraWorker:
         self.detections_run = 0
         self.fps = 0.0
         self.detect_ms = 0.0
+        self.detect_fps = 0.0
+        self.dropped_frames = 0
         self.last_error: Optional[str] = None
         self.started_at: Optional[float] = None
         self.source_fps = 0.0
@@ -245,9 +117,17 @@ class CameraWorker:
         self._jpeg: Optional[bytes] = None
         self._jpeg_id = -1
         self._tick_times: Deque[float] = deque(maxlen=40)
+        # a tuple, replaced whole, so the API thread can read it while detection writes it
+        self._people_samples: Tuple[int, ...] = ()
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        # async detection: the newest frame waiting to be looked at
+        self._pending: Optional[tuple] = None
+        self._pending_lock = threading.Lock()
+        self._pending_new = threading.Event()
+        self._detect_thread: Optional[threading.Thread] = None
+        self._min_detect_interval = 0.0
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -261,6 +141,7 @@ class CameraWorker:
 
     def stop(self, join: bool = True, timeout: float = 5.0) -> None:
         self._stop.set()
+        self._pending_new.set()
         if join and self._thread is not None and self._thread is not threading.current_thread():
             self._thread.join(timeout)
 
@@ -286,6 +167,7 @@ class CameraWorker:
                     self.total_frames = source.frame_count
                     self.state = "running"
                     self.last_error = None
+                    self._start_detect_thread(source.fps)
 
                 frame = source.read()
                 if frame is None:
@@ -298,6 +180,7 @@ class CameraWorker:
                     break
 
                 self.frame_no += 1
+                self.dropped_frames = source.dropped
                 if self.pace and not source.is_live and source.fps > 0:
                     if self._pace_start is None:
                         self._pace_start = time.perf_counter()
@@ -307,8 +190,7 @@ class CameraWorker:
                         self._stop.wait(wait)
                 now = source.frame_time(self.frame_no)
                 frame = self._resize(frame)
-                if (self.frame_no - 1) % self.every_n == 0:
-                    self._detect(frame, now)
+                self._offer(frame, now)
                 annotated = self._annotate(frame, now)
                 self._record(annotated, source.fps)
                 with self._lock:
@@ -324,6 +206,7 @@ class CameraWorker:
             self.state = "error"
             traceback.print_exc()
         finally:
+            self._stop_detect_thread()
             source.release()
             if self._writer is not None:
                 self._writer.release()
@@ -346,6 +229,53 @@ class CameraWorker:
                 return
         self._writer.write(frame)
 
+    # -- detection scheduling ----------------------------------------------
+
+    def _start_detect_thread(self, source_fps: float) -> None:
+        """Live sources detect on their own thread. `every_n` becomes a rate limit rather
+        than a frame count: with every_n=2 on a 15 fps camera, at most ~7 rounds a second,
+        and fewer if the CPU cannot keep up. Nothing ever waits for detection to finish."""
+        if not self.detect_async or self._detect_thread is not None:
+            return
+        fps = source_fps if source_fps and source_fps > 0 else 15.0
+        self._min_detect_interval = self.every_n / fps
+        self._detect_thread = threading.Thread(target=self._detect_loop, name=f"detect-{self.camera_id}", daemon=True)
+        self._detect_thread.start()
+
+    def _stop_detect_thread(self) -> None:
+        thread, self._detect_thread = self._detect_thread, None
+        if thread is not None and thread is not threading.current_thread():
+            self._pending_new.set()
+            thread.join(timeout=3.0)
+
+    def _detect_loop(self) -> None:
+        while not self._stop.is_set():
+            started = time.perf_counter()
+            with self._pending_lock:
+                pending, self._pending = self._pending, None
+                self._pending_new.clear()
+            if pending is None:
+                self._pending_new.wait(0.5)
+                continue
+            try:
+                self._detect(*pending)
+            except Exception as exc:
+                self.last_error = f"detection failed: {type(exc).__name__}: {exc}"
+                traceback.print_exc()
+            wait = self._min_detect_interval - (time.perf_counter() - started)
+            if wait > 0:
+                self._stop.wait(wait)
+
+    def _offer(self, frame: np.ndarray, now: float) -> None:
+        """Hand this frame to the detector. Async: leave it for the detection thread,
+        replacing whatever it had not got to yet. Sync: run it here, every Nth frame."""
+        if self.detect_async:
+            with self._pending_lock:
+                self._pending = (frame, now)
+            self._pending_new.set()
+        elif (self.frame_no - 1) % self.every_n == 0:
+            self._detect(frame, now)
+
     # -- per-frame steps ----------------------------------------------------
 
     def _resize(self, frame: np.ndarray) -> np.ndarray:
@@ -361,20 +291,24 @@ class CameraWorker:
             detections.extend(detector.detect(frame))
         detections = filter_detections(detections, self.rules.features)  # only switched-on features
         self.detect_ms = (time.perf_counter() - t0) * 1000.0
+        self.detect_fps = 1000.0 / self.detect_ms if self.detect_ms > 0 else 0.0
         self.detections_run += 1
 
         tracks = self.tracker.update(detections, now)
-        new_alerts = self.engine.evaluate(tracks, frame.shape, now)
+        new_alerts = self.engine.evaluate(tracks, frame.shape, now, frame)
         self.latest_detections = detections
         self.latest_tracks = tracks
-        self.people_max = max(self.people_max, self.counts().get("person", 0))
+        self._record_people(sum(1 for t in tracks if t.category == "person"))
+        self.people_max = max(self.people_max, self.people_now())
+
+        flagged = dict(self._flagged)
         for alert in new_alerts:
             self.alert_count += 1
             self._last_alert = alert
             self._last_alert_at = now
             if alert.track_id is not None:
-                self._flagged[alert.track_id] = now
-        self._flagged = {tid: t for tid, t in self._flagged.items() if now - t <= 4.0}
+                flagged[alert.track_id] = now
+        self._flagged = {tid: t for tid, t in flagged.items() if now - t <= FLAG_SECONDS}
 
     def _tick(self) -> None:
         # frames per second over the last few seconds, so bursts do not distort it
@@ -388,6 +322,23 @@ class CameraWorker:
         cv2.putText(img, text, org, FONT, scale, (0, 0, 0), thickness + 2, cv2.LINE_AA)
         cv2.putText(img, text, org, FONT, scale, color, thickness, cv2.LINE_AA)
 
+    # -- counting -----------------------------------------------------------
+
+    def _record_people(self, count: int) -> None:
+        self._people_samples = (self._people_samples + (int(count),))[-PEOPLE_SMOOTHING:]
+
+    def people_now(self) -> int:
+        """How many people are in view, smoothed over the last few detection rounds.
+
+        The raw per-round number jitters: one round misses somebody behind a pillar, the next
+        splits one person into two boxes. Taking the median of the recent rounds removes both
+        without adding any real delay - a person who genuinely walks in is counted within two
+        rounds, which is a fraction of a second.
+        """
+        if not self._people_samples:
+            return 0
+        return int(statistics.median(self._people_samples))
+
     def counts(self) -> Dict[str, int]:
         """How many tracked objects of each category are in view right now."""
         counts: Dict[str, int] = {}
@@ -395,57 +346,92 @@ class CameraWorker:
             counts[track.category] = counts.get(track.category, 0) + 1
         return counts
 
+    def faces_now(self) -> int:
+        """Faces in view right now. Counted separately from people: not everyone is facing
+        the camera, so this is always the smaller number."""
+        return sum(1 for t in self.latest_tracks if t.category == "face")
+
     def object_counts(self) -> Dict[str, int]:
-        """Everything in view that is not a person or a vehicle, by class name: bottle, cell phone, knife..."""
+        """Everything in view that is not a person, a vehicle or a face, by class name."""
         counts: Dict[str, int] = {}
         for track in self.latest_tracks:
-            if track.category not in ("person", "vehicle"):
+            if track.category not in ("person", "vehicle", "face"):
                 counts[track.class_name] = counts.get(track.class_name, 0) + 1
         return counts
 
     def _draw_counter(self, out: np.ndarray) -> None:
-        """Top-right counter: people and vehicles in view now, and the running totals."""
+        """Top-right counter: people and vehicles in view now, and the running totals.
+
+        Sized off the frame width so it is still readable when the stream is squeezed onto
+        a phone screen.
+        """
         counts = self.counts()
         seen = self.tracker.confirmed_by_category
-        people = counts.get("person", 0)
+        people = self.people_now()
+        height, width = out.shape[:2]
+        scale = max(0.75, width / 720)
+        pad = int(8 * scale)
+
         label = f"PEOPLE {people}"
-        if self.rules.enabled("vehicle") or counts.get("vehicle") or seen.get("vehicle"):
-            label += f"   VEHICLES {counts.get('vehicle', 0)}"
-        h, w = out.shape[:2]
-        scale = max(0.7, w / 800)
-        (tw, th), _ = cv2.getTextSize(label, FONT, scale, 2)
-        x = w - tw - 16
-        cv2.rectangle(out, (x - 8, 6), (w - 6, th + 22), (0, 0, 0), -1)
-        active = people or counts.get("vehicle", 0)
-        cv2.putText(out, label, (x, th + 14), FONT, scale, (255, 255, 255) if active else (200, 200, 200), 2, cv2.LINE_AA)
-        totals = [f"{k}s {v}" for k, v in sorted(seen.items()) if k in ("person", "vehicle")]
-        line2 = ("total passed: " + ", ".join(totals)) if totals else ""
-        others = [f"{k} {v}" for k, v in sorted(self.object_counts().items())]
+        vehicles = counts.get("vehicle", 0)
+        if self.rules.enabled("vehicle") or vehicles or seen.get("vehicle"):
+            label += f"   VEHICLES {vehicles}"
+        # faces are counted separately from people on purpose: a camera at a door sees one
+        # person and one face, a camera over a crowd sees twelve people and three faces, and
+        # the gap between the two numbers is what tells you how many are turned away
+        faces = counts.get("face", 0)
+        if self.rules.enabled("face_access") or faces or seen.get("face"):
+            label += f"   FACES {faces}"
+        (text_w, text_h), _ = cv2.getTextSize(label, FONT, scale, 2)
+
+        totals = [f"{name}s {n}" for name, n in sorted(seen.items())
+                  if name in ("person", "vehicle", "face")]
+        line2 = ("total seen: " + ", ".join(totals)) if totals else ""
+        others = [f"{name} {n}" for name, n in sorted(self.object_counts().items())
+                  if name != "face"]   # already in the headline
         if others:
             line2 = (line2 + "   " if line2 else "") + "objects: " + ", ".join(others)
+        (line2_w, line2_h), _ = cv2.getTextSize(line2, FONT, 0.5 * scale, 1) if line2 else ((0, 0), 0)
+
+        box_w = max(text_w, line2_w) + 2 * pad
+        box_h = text_h + (line2_h + pad if line2 else 0) + 2 * pad
+        x0 = max(0, width - box_w - pad)
+        panel = out[0:min(height, box_h + pad), x0:width]
+        cv2.addWeighted(panel, 0.35, np.zeros_like(panel), 0.0, 0.0, panel)   # dim, not solid black
+
+        active = people or vehicles or faces
+        cv2.putText(out, label, (x0 + pad, pad + text_h), FONT, scale,
+                    (255, 255, 255) if active else (170, 170, 170), 2, cv2.LINE_AA)
         if line2:
-            (lw, _), _ = cv2.getTextSize(line2, FONT, 0.5, 1)
-            self._text(out, line2, (max(8, w - lw - 14), th + 42), 0.5, (255, 255, 255), 1)
+            self._text(out, line2, (x0 + pad, pad + text_h + line2_h + pad), 0.5 * scale, (230, 230, 230), 1)
 
     def _annotate(self, frame: np.ndarray, now: float) -> np.ndarray:
         out = frame.copy()
-        h, w = out.shape[:2]
+        height, width = out.shape[:2]
+        flagged = self._flagged
         for zone in self.rules.zones:
             color = ZONE_COLORS.get(zone.kind, (255, 255, 255))
-            pts = zone.pixels(w, h)
+            pts = zone.pixels(width, height)
             cv2.polylines(out, [pts], True, color, 2)
             x, y = int(pts[0][0][0]), int(pts[0][0][1])
-            self._text(out, f"{zone.kind}: {zone.name}", (x + 4, min(h - 4, y + 16)), 0.45, color)
+            self._text(out, f"{zone.kind}: {zone.name}", (x + 4, min(height - 4, y + 16)), 0.45, color)
+        self._draw_counter(out)   # before the boxes: a detection box is never dimmed by it
         for track in self.latest_tracks:
             x1, y1, x2, y2 = track.bbox
-            color = (0, 0, 255) if track.track_id in self._flagged else (200, 200, 200)
+            color = (0, 0, 255) if track.track_id in flagged else (200, 200, 200)
             cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
-            self._text(out, f"{track.class_name} #{track.track_id}", (x1, max(12, y1 - 6)), 0.5, color)
-        header = f"{self.camera_id}  {self.fps:.1f} fps  detect {self.detect_ms:.0f} ms  tracks {len(self.latest_tracks)}"
+            label = f"{track.class_name} #{track.track_id}"
+            if track.activity:
+                label += f" [{track.activity}]"
+            if track.ppe:
+                label += f" {{{track.ppe}}}"
+            self._text(out, label, (x1, max(12, y1 - 6)), 0.5, color)
+        header = (f"{self.camera_id}  {self.fps:.1f} fps  detect {self.detect_ms:.0f} ms  "
+                  f"tracks {len(self.latest_tracks)}")
         self._text(out, header, (8, 20), 0.55, (255, 255, 255), 1)
-        self._draw_counter(out)
-        if self._last_alert is not None and now - self._last_alert_at <= 4.0:
-            self._text(out, f"ALERT {self._last_alert.type}: {self._last_alert.message}", (8, h - 12), 0.55, (0, 0, 255), 1)
+        if self._last_alert is not None and now - self._last_alert_at <= FLAG_SECONDS:
+            self._text(out, f"ALERT {self._last_alert.type}: {self._last_alert.message}",
+                       (8, height - 12), 0.55, (0, 0, 255), 1)
         return out
 
     # -- read side ----------------------------------------------------------
@@ -454,19 +440,41 @@ class CameraWorker:
         with self._lock:
             return None if self._frame is None else self._frame.copy()
 
-    def snapshot_jpeg(self) -> Optional[bytes]:
+    def frame_id(self) -> int:
+        with self._lock:
+            return self._frame_id
+
+    def wait_for_frame(self, after: int, timeout: float = 1.0) -> int:
+        """Block until a frame newer than `after` is ready, and return its id. The MJPEG
+        stream uses this instead of polling, so the browser gets each frame as soon as it
+        exists and the server does not burn CPU checking."""
+        deadline = time.monotonic() + timeout
+        while True:
+            with self._lock:
+                current = self._frame_id
+            if current != after or time.monotonic() >= deadline:
+                return current
+            time.sleep(0.005)
+
+    def snapshot_jpeg(self, scale: float = 1.0, quality: Optional[int] = None) -> Optional[bytes]:
+        """The newest annotated frame as JPEG. `scale` below 1 shrinks it, which is how a
+        phone on mobile data gets a stream it can actually keep up with."""
+        resize = scale and scale != 1.0
         with self._lock:
             frame, fid = self._frame, self._frame_id
             if frame is None:
                 return None
-            if self._jpeg_id == fid:
+            if self._jpeg_id == fid and not resize and quality is None:
                 return self._jpeg
-        ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), self.jpeg_quality])
+        if resize:
+            frame = cv2.resize(frame, (max(1, int(frame.shape[1] * scale)), max(1, int(frame.shape[0] * scale))))
+        ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality or self.jpeg_quality)])
         if not ok:
             return None
         data = buf.tobytes()
-        with self._lock:
-            self._jpeg, self._jpeg_id = data, fid
+        if not resize and quality is None:
+            with self._lock:
+                self._jpeg, self._jpeg_id = data, fid
         return data
 
     def summary(self) -> dict:
@@ -501,14 +509,18 @@ class CameraWorker:
             "detections_run": self.detections_run,
             "fps": round(self.fps, 1),
             "detect_ms": round(self.detect_ms, 1),
+            "detect_async": self.detect_async,
+            "dropped_frames": self.dropped_frames,
             "every_n": self.every_n,
             "width": self.width,
             "features": sorted(self.rules.features if self.rules.features is not None else default_features()),
             "counts": self.counts(),
             "objects": self.object_counts(),
             "seen": dict(self.tracker.confirmed_by_category),
-            "people": self.counts().get("person", 0),
+            "people": self.people_now(),
             "people_max": self.people_max,
+            "faces": self.faces_now(),
+            "faces_seen": self.tracker.confirmed_by_category.get("face", 0),
             "tracks": [t.as_dict() for t in self.latest_tracks],
             "alerts": self.alert_count,
             "last_alert": self._last_alert.as_dict() if self._last_alert else None,

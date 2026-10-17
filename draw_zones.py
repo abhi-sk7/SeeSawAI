@@ -19,8 +19,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from cctv_ai.rules import ZONE_COLORS, ZONE_KINDS, save_cameras_config
-from cctv_ai.worker import FrameSource
+from cctv_ai.camera_config import save_cameras_config
+from cctv_ai.zones import ZONE_COLORS, ZONE_KINDS
+from cctv_ai.frame_source import FrameSource
 
 KINDS = list(ZONE_KINDS) + ["direction"]
 

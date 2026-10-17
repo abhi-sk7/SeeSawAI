@@ -1,13 +1,14 @@
 """Run the real-time pipeline on one source and watch it in a window.
 
 Examples (run from the project folder):
-  py live.py clips/walk_01.mp4
-  py live.py 0
-    py live.py 0 --camera gate  # DroidCam virtual webcam index
-  py live.py "rtsp://admin:pass@192.168.1.10:554/cam/realmonitor?channel=1&subtype=1" --camera cam1
+  py run_live.py samples/videos/vtest_pedestrians.avi
+  py run_live.py 0
+  py run_live.py 0 --camera gate     # DroidCam virtual webcam index
+  py run_live.py "rtsp://admin:pass@192.168.1.10:554/cam/realmonitor?channel=1&subtype=1" --camera cam1
 
 Zones and limits come from cameras.json (draw them with draw_zones.py); --camera picks
-the entry by id. Press q in the window to quit. Alerts print to the console and are
+the entry by id. The pipeline itself is cctv_ai/pipeline.py; the rules are one file each
+under cctv_ai/features/. Press q in the window to quit. Alerts print to the console and are
 appended to alerts.jsonl.
 """
 from __future__ import annotations
@@ -18,8 +19,10 @@ import sys
 import cv2
 
 from cctv_ai.detectors import build_detectors
-from cctv_ai.rules import AlertManager, CameraRules, load_cameras_config
-from cctv_ai.worker import CameraWorker, mask_credentials
+from cctv_ai.alerts import AlertManager
+from cctv_ai.camera_config import CameraRules, load_cameras_config
+from cctv_ai.frame_source import mask_credentials
+from cctv_ai.pipeline import CameraWorker
 
 
 def parse_args(argv=None):
@@ -30,8 +33,10 @@ def parse_args(argv=None):
     parser.add_argument("--every", type=int, default=None, help="run detection on every Nth frame (default: config or 2)")
     parser.add_argument("--width", type=int, default=None, help="resize frames to this width (default: config or 640)")
     parser.add_argument("--faces", action="store_true", help="also run the face detector (downloads its model once)")
-    parser.add_argument("--detector", default=None, choices=["auto", "hog", "yolo"],
-                        help="auto = object model if installed; hog = fast, people only; yolo = object model")
+    parser.add_argument("--detector", default=None, choices=["auto", "hog", "yolo", "custom"],
+                        help="auto = object model if installed; hog = fast, people only; "
+                             "yolo = object model; custom = only the models you trained (one "
+                             "network pass, which is what real time on a weak CPU needs)")
     parser.add_argument("--record", help="save the annotated video to this .avi file")
     parser.add_argument("--alerts-log", default="alerts.jsonl", help="append alerts as JSON lines to this file")
     parser.add_argument("--no-alerts-log", action="store_true", help="do not write the alerts log file")

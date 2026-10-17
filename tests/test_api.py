@@ -148,9 +148,10 @@ class ApiTest(unittest.TestCase):
 
     def test_feature_catalog_and_switches(self):
         catalog = self.client.get("/features").json()["features"]
-        self.assertEqual(len(catalog), 15)
+        self.assertEqual(len(catalog), 16)
         self.assertEqual(catalog[2]["key"], "restricted_area")
         self.assertEqual(catalog[14]["key"], "weapon")
+        self.assertEqual(catalog[15]["key"], "text_ocr")
         self.assertIn("default_on", catalog[0])
 
         response = self.client.post("/cameras", json={
@@ -164,7 +165,10 @@ class ApiTest(unittest.TestCase):
         changed = self.client.patch("/cameras/sw/features", json={"features": ["person", "crowd"]})
         self.assertEqual(changed.status_code, 200, changed.text)
         self.assertEqual(changed.json()["features"], ["crowd", "person"])
-        self.assertEqual(self.client.patch("/cameras/sw/features", json={"features": ["fight"]}).status_code, 422)
+        # a beta feature can be switched on by name, it is only left off by default
+        beta = self.client.patch("/cameras/sw/features", json={"features": ["person", "fight"]})
+        self.assertEqual(beta.status_code, 200, beta.text)
+        self.assertEqual(beta.json()["features"], ["fight", "person"])
         self.assertEqual(self.client.patch("/cameras/sw/features", json={"features": ["nope"]}).status_code, 422)
         self.wait_until_done("sw")
         self.client.delete("/cameras/sw")

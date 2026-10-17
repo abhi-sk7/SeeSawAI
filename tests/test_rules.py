@@ -3,7 +3,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from cctv_ai.rules import Alert, AlertManager, CameraRules, RuleEngine, Zone, load_cameras_config
+from cctv_ai.alerts import Alert, AlertManager
+from cctv_ai.camera_config import CameraRules, load_cameras_config
+from cctv_ai.rule_engine import RuleEngine
+from cctv_ai.zones import Zone
 from cctv_ai.tracking import Track
 
 W, H = 640, 480
@@ -137,8 +140,11 @@ class ZoneRulesTest(unittest.TestCase):
         self.assertEqual(rules.as_dict()["features"], ["loitering", "person"])
 
     def test_model_based_alerts_for_weapon_fire_and_missing_ppe(self):
-        from cctv_ai.rules import ppe_missing
-        eng = engine(loiter_seconds=0, crowd_limit=0)
+        from cctv_ai.features import ppe_missing
+        # ppe has to be named: it is off by default, because "no hi-vis vest" is a violation
+        # on a site and the normal state of affairs everywhere else
+        eng = engine(loiter_seconds=0, crowd_limit=0,
+                     features={"person", "weapon", "fire_smoke", "ppe", "object_left_taken"})
         gun = make_track(1, (100, 100, 140, 140), 0.0, cls="pistol")
         gun.category = "weapon"
         smoke = make_track(2, (300, 50, 400, 150), 0.0, cls="smoke")

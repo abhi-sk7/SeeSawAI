@@ -15,13 +15,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import auth
-from .detector import CCTVDetector, find_camera_index
+from . import auth, vision_qa
+from .legacy_detector import CCTVDetector, find_camera_index
+from .detectors import text_ocr
+from .detectors.text_ocr import TextOcrDetector
 from .detectors import (COCO_CLASSES, DETECTOR_CHOICES, FaceDetector, YoloOnnxDetector, build_detectors,
                         non_max_suppression)
-from .features import feature_catalog, filter_detections, parse_feature_list, validate_features
-from .rules import AlertManager, CameraRules, load_cameras_config
-from .worker import CameraWorker
+from .features import (default_features, detector_features, feature_catalog, filter_detections,
+                       parse_feature_list, rule_only_features, validate_features)
+from .alerts import AlertManager
+from .camera_config import CameraRules, load_cameras_config
+from .pipeline import CameraWorker
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -36,11 +40,25 @@ _legacy_detector: Optional[CCTVDetector] = None
 _image_detectors: Dict[tuple, list] = {}
 
 
-def image_detectors(faces: bool, detector: str = "auto") -> list:
-    """Detectors for uploaded images: all 80 classes when the YOLO model exists."""
-    key = (faces, detector)
+IMAGE_CONF_FLOOR = 0.10   # nothing below this is worth looking at even with the slider down
+
+def image_detectors(faces: bool, detector: str = "auto", conf: float = IMAGE_CONF_FLOOR) -> list:
+    """Detectors for uploaded images: all 80 classes when the YOLO model exists.
+
+    `conf` is the floor the model itself applies. It has to be low, because anything the
+    detector drops can never be brought back by the confidence slider on the page - that was
+    the bug where a motorcycle at 25% was invisible no matter where the slider was put.
+
+    live=False, so the fire/smoke colour detector is left out: it needs consecutive frames
+    to measure flicker and cannot judge a single photo. A trained models/fire_smoke.onnx
+    does work on a photo and is included."""
+    key = (faces, detector, round(float(conf), 2))
     if key not in _image_detectors:
-        _image_detectors[key] = build_detectors(faces=faces, live=False, prefer=detector)
+        built = build_detectors(faces=faces, live=False, prefer=detector)
+        for model in built:
+            if isinstance(model, YoloOnnxDetector):   # the face model keeps its own threshold
+                model.conf = float(conf)
+        _image_detectors[key] = built
     return _image_detectors[key]
 
 
@@ -221,7 +239,8 @@ def start_camera_worker(camera_id: str, source: str, every_n: int = 2, width: in
         raise HTTPException(status_code=422, detail=f"invalid rules: {exc}")
     # the face detector only runs when asked for, because it downloads its model once
     faces = faces or (camera_rules.features is not None and "face_access" in camera_rules.features)
-    detectors = build_detectors(faces=faces, live=True, prefer=detector)
+    detectors = build_detectors(faces=faces, live=True, prefer=detector,
+                                features=camera_rules.features or default_features())
     worker = CameraWorker(
         camera_id, source, detectors,
         rules=camera_rules, alert_manager=alert_manager, every_n=every_n, width=width,
@@ -280,9 +299,27 @@ def sample_file(name: str) -> FileResponse:
 
 
 @app.get("/features")
-def features() -> Dict[str, Any]:
-    """The 14 product features with their build status. Keys are used for the on/off switches."""
-    return {"features": feature_catalog()}
+def features(camera_id: Optional[str] = Query(None, description="also report which of this camera's rules have their detector switched off")) -> Dict[str, Any]:
+    """The 15 product features, with their build status and - the part people get wrong - their
+    `kind`.
+
+    A **detector** (person, vehicle, face, fire, ppe, weapon, object) looks at the pixels. It
+    costs CPU and it never raises an alert on its own: a person standing in view is not an
+    incident. A **rule** (restricted area, loitering, crowd, wrong direction, ...) produces no
+    boxes at all and costs almost nothing; it reads the boxes a detector already made and
+    decides what is worth telling somebody about. `depends_on` names the detectors a rule
+    reads, and with `?camera_id=` each entry also reports `missing_deps` - the detectors that
+    rule needs and that are switched off on that camera, which is why it would stay silent.
+    """
+    enabled = None
+    if camera_id:
+        rules = _get_worker(camera_id).rules
+        enabled = set(rules.features) if rules.features is not None else default_features()
+    return {
+        "features": feature_catalog(enabled),
+        "kinds": {"detector": detector_features(), "rule": rule_only_features()},
+        "note": "detectors cost CPU and raise no alerts; rules are free and raise the alerts",
+    }
 
 
 @app.post("/detect-image")
@@ -290,6 +327,9 @@ async def detect_image(
     file: UploadFile = File(...),
     faces: bool = False,
     max_width: int = Query(1280, ge=160, le=4096, description="large images are shrunk to this width for detection"),
+    conf: float = Query(IMAGE_CONF_FLOOR, ge=0.01, le=0.95,
+                        description="lowest confidence the detector reports; lower finds more, "
+                                    "and more rubbish. The page sends 0.10 and filters with its slider"),
     features: Optional[str] = Query(None, description="comma separated feature keys to keep, e.g. person,vehicle; default all"),
     detector: str = Query("auto", description="auto, hog (fast, people only) or yolo (object model)"),
 ) -> Dict[str, Any]:
@@ -314,7 +354,7 @@ async def detect_image(
     for target in widths:
         scale = min(1.0, target / w)
         work = frame if scale == 1.0 else cv2.resize(frame, (int(round(w * scale)), max(1, int(round(h * scale)))))
-        for det_model in image_detectors(faces, detector):
+        for det_model in image_detectors(faces, detector, conf):
             for det in det_model.detect(work):
                 if scale != 1.0:
                     det.bbox = [int(round(v / scale)) for v in det.bbox]
@@ -330,10 +370,167 @@ async def detect_image(
         "width": w,
         "height": h,
         "time_ms": round(elapsed_ms, 1),
+        "conf": conf,
         "detector": object_detector_name() if using_yolo else "hog (person only)",
         "classes": len(COCO_CLASSES) if using_yolo else 1,
         "features": sorted(enabled) if enabled is not None else None,
         "detections": items,
+    }
+
+
+# -- ask a question about a picture (Gemini + Grok) ---------------------------
+
+@app.get("/ask/providers")
+def ask_providers() -> Dict[str, Any]:
+    """Which vision models have a key configured, so the page can say what is missing."""
+    ready = vision_qa.available_providers()
+    return {
+        "providers": [
+            {"name": name, "ready": ok,
+             "model": os.environ.get({"gemini": "GEMINI_MODEL", "grok": "GROK_MODEL"}[name],
+                                     {"gemini": "gemini-2.5-flash", "grok": "grok-4"}[name]),
+             "needs": {"gemini": "GEMINI_API_KEY", "grok": "XAI_API_KEY"}[name]}
+            for name, ok in ready.items()
+        ],
+        "any_ready": any(ready.values()),
+        "note": "the picture is uploaded to these services when you ask a question",
+    }
+
+
+@app.post("/ask")
+async def ask_about_image(
+    file: Optional[UploadFile] = File(None),
+    question: str = Query(..., min_length=3, max_length=500,
+                          description="plain English, e.g. 'how many people are wearing a red shirt?'"),
+    camera_id: Optional[str] = Query(None, description="ask about a running camera's current frame instead of an upload"),
+    providers: str = Query("gemini,grok", description="comma separated: gemini, grok"),
+    ground: bool = Query(True, description="send the local detector's boxes as context, so the model has a counted list to reconcile with"),
+    detector: str = Query("auto"),
+) -> Dict[str, Any]:
+    """Answer a question about a picture with Gemini and Grok, side by side.
+
+    This is for the questions the object model cannot answer - colour, clothing, posture,
+    who is holding what. The local detector runs first and its boxes are sent as context.
+
+    The image is uploaded to Google and to xAI. Nothing is sent until a question is asked.
+    """
+    if camera_id:
+        image = _get_worker(camera_id).snapshot_jpeg()
+        if image is None:
+            raise HTTPException(status_code=503, detail=f"camera '{camera_id}' has no frame yet")
+        mime = "image/jpeg"
+    elif file is not None:
+        image = await file.read()
+        mime = file.content_type or "image/jpeg"
+    else:
+        raise HTTPException(status_code=422, detail="send an image file or a camera_id")
+
+    frame = _decode_upload(image)
+    if frame is None:
+        raise HTTPException(status_code=400, detail="Invalid image")
+
+    boxes: List[dict] = []
+    if ground:
+        try:
+            for model in image_detectors(False, _check_detector(detector), 0.25):
+                boxes.extend(d.as_dict() for d in model.detect(frame))
+        except (FileNotFoundError, HTTPException):
+            boxes = []   # no local model installed: the question still gets asked
+
+    wanted = [p.strip() for p in providers.split(",") if p.strip()]
+    result = await vision_qa.ask_image(image, question, detections=boxes, providers=wanted, mime=mime)
+    result["detections"] = sorted(boxes, key=lambda d: d["confidence"], reverse=True)
+    result["source"] = f"camera {camera_id}" if camera_id else (file.filename if file else "upload")
+    return result
+
+
+# -- reading text out of a picture (feature 16) -------------------------------
+
+_ocr_reader: Optional[TextOcrDetector] = None
+
+
+def get_ocr() -> TextOcrDetector:
+    """The OCR models, loaded once on first use - together they are about 36 MB, so the
+    server must not pay for them at start-up when nobody asks for text."""
+    global _ocr_reader
+    if _ocr_reader is None:
+        try:
+            _ocr_reader = TextOcrDetector()
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+    return _ocr_reader
+
+
+@app.get("/ocr/status")
+def ocr_status() -> Dict[str, Any]:
+    """Are the two text models installed, and which ones."""
+    detect = text_ocr.find_model(text_ocr.DETECT_CANDIDATES)
+    read = text_ocr.find_model(text_ocr.RECOGNISE_CANDIDATES)
+    return {
+        "ready": bool(detect and read),
+        "detection_model": detect.name if detect else None,
+        "recognition_model": read.name if read else None,
+        "install": "py download_ocr_models.py",
+        "alphabet": text_ocr.CHARSET_36_EN,
+        "note": "lower case and digits only; spaces inside one detected line are lost",
+    }
+
+
+@app.post("/ocr")
+async def read_text(
+    file: Optional[UploadFile] = File(None),
+    camera_id: Optional[str] = Query(None, description="read a running camera's current frame instead of an upload"),
+    max_width: int = Query(1600, ge=320, le=4096,
+                           description="large images are shrunk to this width; small text needs a bigger number"),
+    min_height: int = Query(10, ge=4, le=200, description="ignore text shorter than this many pixels"),
+) -> Dict[str, Any]:
+    """Read the text in one picture.
+
+    Returns the whole thing as one string, the individual lines in reading order, and a box
+    per word so the page can draw them. See cctv_ai/detectors/text_ocr.py for what the model
+    can and cannot read.
+    """
+    if camera_id:
+        raw = _get_worker(camera_id).snapshot_jpeg()
+        if raw is None:
+            raise HTTPException(status_code=503, detail=f"camera '{camera_id}' has no frame yet")
+        source = f"camera {camera_id}"
+    elif file is not None:
+        raw = await file.read()
+        source = file.filename or "upload"
+    else:
+        raise HTTPException(status_code=422, detail="send an image file or a camera_id")
+
+    frame = _decode_upload(raw)
+    if frame is None:
+        raise HTTPException(status_code=400, detail="Invalid image uploaded")
+
+    reader = get_ocr()
+    height, width = frame.shape[:2]
+    # OCR is the one job where shrinking hurts: a word that is 10 px tall cannot be read,
+    # so only images wider than max_width are touched, and the boxes are scaled back after.
+    scale = min(1.0, max_width / width)
+    work = frame if scale == 1.0 else cv2.resize(
+        frame, (int(round(width * scale)), max(1, int(round(height * scale)))))
+
+    started = time.perf_counter()
+    reader.min_height = int(min_height)
+    detections = reader.detect(work)
+    if scale != 1.0:
+        for det in detections:
+            det.bbox = [int(round(v / scale)) for v in det.bbox]
+    lines = TextOcrDetector.to_lines(detections)
+    elapsed = (time.perf_counter() - started) * 1000.0
+
+    return {
+        "source": source,
+        "width": width,
+        "height": height,
+        "time_ms": round(elapsed, 1),
+        "text": "\n".join(line["text"] for line in lines),
+        "lines": lines,
+        "words": [d.as_dict() for d in detections],
+        "word_count": len(detections),
     }
 
 
@@ -430,7 +627,8 @@ def _start_video_job(job_id: str, src_path: Path, original_name: str, every_n: i
         camera_rules.features = enabled
     faces = enabled is not None and "face_access" in enabled
     worker = CameraWorker(
-        job_id, str(src_path), build_detectors(faces=faces, live=True, prefer=detector),
+        job_id, str(src_path),
+        build_detectors(faces=faces, live=True, prefer=detector, features=enabled or default_features()),
         rules=camera_rules, alert_manager=alert_manager, every_n=every_n, width=width,
         realtime=False, reconnect=False, pace=pace,
         record_path=(UPLOAD_DIR / f"{job_id}_annotated.avi") if record else None,
@@ -659,31 +857,65 @@ def camera_alerts(camera_id: str, limit: int = Query(50, ge=1, le=1000)) -> Dict
 
 
 @app.get("/cameras/{camera_id}/snapshot")
-def camera_snapshot(camera_id: str) -> Response:
-    jpeg = _get_worker(camera_id).snapshot_jpeg()
+def camera_snapshot(camera_id: str, scale: float = Query(1.0, gt=0.05, le=1.0),
+                    quality: int = Query(80, ge=20, le=95)) -> Response:
+    """The newest annotated frame as a JPEG, for a dashboard tile or a phone."""
+    jpeg = _get_worker(camera_id).snapshot_jpeg(scale=scale, quality=quality)
     if jpeg is None:
         raise HTTPException(status_code=503, detail="no frame yet")
     return Response(content=jpeg, media_type="image/jpeg")
 
 
-def _mjpeg(worker: CameraWorker, fps: float):
-    delay = 1.0 / max(1.0, fps)
-    last = None
+STREAM_IDLE_TIMEOUT = 20.0   # give up on a camera that has sent nothing for this long
+
+
+def _mjpeg(worker: CameraWorker, fps: float, scale: float, quality: int):
+    """Yields annotated frames as an MJPEG stream.
+
+    It waits for the next frame instead of polling on a timer, so a frame reaches the
+    browser as soon as the pipeline finishes it and the server does not burn CPU checking.
+    `fps` is a ceiling, not a target: a camera producing 8 fps is sent at 8 fps.
+
+    The idle timeout is not a nicety. This generator runs on a worker thread, and the server
+    only notices that the browser has gone away when the generator yields. A camera stuck
+    reconnecting produces no frames, so without the timeout the generator would loop forever
+    holding its thread; enough abandoned streams and every other request starts hanging too.
+    Ending the stream instead lets the page reopen it when there is something to show.
+    """
+    minimum_gap = 1.0 / max(1.0, fps)
+    seen = -1
+    sent_at = 0.0
+    last_frame_at = time.monotonic()
     while True:
-        jpeg = worker.snapshot_jpeg()
-        if jpeg is not None and jpeg is not last:
-            last = jpeg
+        seen = worker.wait_for_frame(seen, timeout=1.0)
+        jpeg = worker.snapshot_jpeg(scale=scale, quality=quality)
+        if jpeg is not None:
             yield (
                 b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
                 + str(len(jpeg)).encode() + b"\r\n\r\n" + jpeg + b"\r\n"
             )
+            sent_at = last_frame_at = time.monotonic()
+        elif time.monotonic() - last_frame_at > STREAM_IDLE_TIMEOUT:
+            break
         if not worker.is_alive():
             break  # a finished job still shows its last annotated frame
-        time.sleep(delay)
+        wait = minimum_gap - (time.monotonic() - sent_at)
+        if wait > 0:
+            time.sleep(wait)
 
 
 @app.get("/cameras/{camera_id}/stream")
-def camera_stream(camera_id: str, fps: float = Query(12.0, gt=0, le=60)) -> StreamingResponse:
+def camera_stream(
+    camera_id: str,
+    fps: float = Query(12.0, gt=0, le=60, description="upper limit on frames sent per second"),
+    scale: float = Query(1.0, gt=0.05, le=1.0, description="shrink the picture, e.g. 0.5 for a phone on mobile data"),
+    quality: int = Query(80, ge=20, le=95, description="JPEG quality; lower means less bandwidth"),
+) -> StreamingResponse:
     """MJPEG stream of the annotated frames. Open it directly in a browser <img> tag."""
     worker = _get_worker(camera_id)
-    return StreamingResponse(_mjpeg(worker, fps), media_type="multipart/x-mixed-replace; boundary=frame")
+    return StreamingResponse(
+        _mjpeg(worker, fps, scale, quality),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate", "Pragma": "no-cache",
+                 "X-Accel-Buffering": "no"},   # tell a proxy such as nginx not to buffer a live stream
+    )

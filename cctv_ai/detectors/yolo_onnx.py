@@ -6,10 +6,13 @@ Two model families are understood, picked by file name:
         yolo export model=yolov8n.pt format=onnx opset=12 imgsz=640
   * YOLOX from OpenCV's model zoo (output 1 x N x 85), fetched by download_models.py
 
-Put the file in the models/ folder. The API, live.py and the web page pick it up automatically.
+Put the file in the models/ folder. The API, run_live.py and the web page pick it up
+automatically. Which feature each class belongs to is declared in cctv_ai/features/.
 """
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -41,6 +44,17 @@ LIVE_CLASSES = {
     "backpack", "handbag", "suitcase", "umbrella",
     "knife", "bottle", "cup", "cell phone", "laptop", "book", "scissors", "remote",
 }
+# A model you trained for one job still labels everything its dataset labelled. A PPE
+# dataset has the workers and the diggers in it as well as the hard hats, and those boxes are
+# person boxes and vehicle boxes - not "ppe" boxes - or a site running one PPE model would
+# report that nobody is there. This is what lets one network do the work of two on a weak CPU.
+PERSON_ALIASES = {"person", "people", "human", "worker", "pedestrian", "man", "woman"}
+CUSTOM_VEHICLE_ALIASES = {"machinery", "machine", "forklift", "excavator", "digger", "crane",
+                          "dump-truck", "dumper", "tractor", "van"}
+
+# The square input sizes a YOLO export is realistically built at, biggest first.
+INPUT_CANDIDATES: Sequence[int] = (640, 416, 320, 512, 768, 960, 1024, 1280)
+
 MODEL_CANDIDATES = [
     MODEL_DIR / "yolov8n.onnx",
     MODEL_DIR / "yolo11n.onnx",
@@ -48,6 +62,77 @@ MODEL_CANDIDATES = [
     MODEL_DIR / "yolox.onnx",
 ]
 DEFAULT_MODEL = MODEL_CANDIDATES[0]
+
+
+def anchor_count(size: int, strides: Sequence[int] = (8, 16, 32)) -> int:
+    """How many boxes a YOLO head emits for a square input of this size: 8400 rows at 640."""
+    return sum((size // stride) ** 2 for stride in strides)
+
+
+def size_from_anchors(rows: int, strides: Sequence[int] = (8, 16, 32)) -> Optional[int]:
+    """The input size an output with this many rows must have come from. 2100 rows -> 320."""
+    return next((s for s in INPUT_CANDIDATES if anchor_count(s, strides) == rows), None)
+
+
+def model_options(model_path: str | Path) -> Dict[str, float]:
+    """Optional models/<name>.json beside the model: {"imgsz": 320, "conf": 0.4, "nms": 0.45}.
+
+    This is how a model is tuned on a live site without touching any code or re-exporting
+    anything: drop `conf` when workers at the far end of the yard are being missed, raise it
+    when a yellow bag keeps being called a hard hat, and set `imgsz` to trade accuracy for
+    frames per second. A missing or broken file simply means "no opinion".
+    """
+    path = Path(model_path).with_suffix(".json")
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    options: Dict[str, float] = {}
+    for key, cast in (("imgsz", int), ("conf", float), ("nms", float)):
+        if isinstance(data, dict) and key in data:
+            try:
+                options[key] = cast(data[key])
+            except (TypeError, ValueError):
+                pass
+    return options
+
+
+def onnx_imgsz(model_path: str | Path) -> Optional[int]:
+    """The size ultralytics recorded in the ONNX file when it was exported, if it is in there.
+
+    `yolo export` stores its metadata in the file as plain strings, so the export size can be
+    read without a protobuf parser: the key "imgsz" is followed by its value "[320, 320]".
+    Best effort on purpose - a miss costs nothing, because the probe in the detector finds the
+    size by trying instead.
+    """
+    try:
+        blob = Path(model_path).read_bytes()
+    except OSError:
+        return None
+    match = re.search(rb"imgsz.{0,8}?\[\s*(\d{2,4})\s*,\s*(\d{2,4})\s*\]", blob, re.S)
+    if match is None:
+        return None
+    height, width = int(match.group(1)), int(match.group(2))
+    return height if height == width and 64 <= height <= 2048 else None
+
+
+def custom_category(class_name: str, fixed: str) -> str:
+    """The category a box from a model you trained belongs to.
+
+    Everything files under the model's own name - a box from models/ppe.onnx is a `ppe` box -
+    except the people and the vehicles, which keep their real category. The people counter,
+    the zone rules and the loitering timer all read category `person`, and they have to see
+    these boxes: on a weak CPU one PPE model that also knows `person` is the difference
+    between real time and two seconds a frame.
+    """
+    label = re.sub(r"[\s_]+", "-", class_name.strip().lower())
+    if label in PERSON_ALIASES:
+        return "person"
+    if label in VEHICLE_CLASSES or label in CUSTOM_VEHICLE_ALIASES:
+        return "vehicle"
+    return fixed
 
 
 def find_model(model_path: Optional[str | Path] = None) -> Optional[Path]:
@@ -201,13 +286,16 @@ class YoloOnnxDetector(BaseDetector):
         model_path: Optional[str | Path] = None,
         conf: float = 0.35,
         nms: float = 0.45,
-        input_size: int = 640,
+        input_size: Optional[int] = None,
         classes: Optional[Iterable[str]] = None,
         names: Optional[Sequence[str]] = None,
         category: Optional[str] = None,
     ):
         """`names` are the model's class labels (COCO by default); `category` forces every
-        detection into one category, used for custom models such as weapon or fire_smoke."""
+        detection into one category, used for custom models such as weapon or fire_smoke.
+
+        `conf`, `nms` and `input_size` are defaults: a models/<name>.json beside the model
+        overrides them, and `input_size=None` means "work it out from the file"."""
         super().__init__(category or "yolo")
         found = find_model(model_path)
         if found is None:
@@ -221,12 +309,59 @@ class YoloOnnxDetector(BaseDetector):
         self.net = cv2.dnn.readNetFromONNX(str(found))
         self.net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
         self.net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
-        self.conf = float(conf)
-        self.nms = float(nms)
-        self.input_size = int(input_size)
+        options = model_options(found)
+        self.conf = float(options.get("conf", conf))
+        self.nms = float(options.get("nms", nms))
+        self.input_size = self._settle_input_size(input_size, options)
         self.classes = set(classes) if classes else None
         self.names: Sequence[str] = tuple(names) if names else COCO_CLASSES
         self.fixed_category = category
+
+    # -- which square input this model actually wants ----------------------
+
+    def _settle_input_size(self, asked: Optional[int], options: Dict[str, float]) -> int:
+        """Settle the input size once, here, because getting it wrong is silent.
+
+        A model exported at 320 and fed a 640 blob either throws inside OpenCV or decodes
+        into boxes that are all in the wrong place - and "my model detects nothing" is the
+        hardest failure in this file to diagnose, especially right after somebody exported a
+        smaller model to make it fast enough for real time.
+
+        In order: what the caller asked for, the models/<name>.json sidecar, the size
+        ultralytics wrote into the file, 640 for the ready-made models we ship, and finally a
+        probe - feed one blank frame and see which size the network accepts.
+        """
+        if asked:
+            return int(asked)
+        if options.get("imgsz"):
+            return int(options["imgsz"])
+        recorded = onnx_imgsz(self.model_path)
+        if recorded:
+            return recorded
+        if self.model_path.name in {p.name for p in MODEL_CANDIDATES}:
+            return 640                      # the models download_models.py fetches
+        for size in INPUT_CANDIDATES:
+            rows = self._probe(size)
+            if rows is None:
+                continue                    # the network refused this shape, try a smaller one
+            # It ran - but a fixed-shape export can accept the blob and still emit another
+            # size's grid, so the row count is better evidence than the size we guessed.
+            return size_from_anchors(rows) or size
+        return 640
+
+    def _probe(self, size: int) -> Optional[int]:
+        """Run one blank frame at this size and return the number of output rows, or None
+        when the network will not take that shape."""
+        canvas = np.full((size, size, 3), 114, np.uint8)
+        blob = cv2.dnn.blobFromImage(canvas, 1 / 255.0, (size, size), swapRB=True, crop=False)
+        try:
+            self.net.setInput(blob)
+            output = np.asarray(self.net.forward())
+        except cv2.error:
+            return None
+        while output.ndim > 2:
+            output = output[0]
+        return int(max(output.shape)) if output.ndim == 2 else None
 
     @staticmethod
     def available(model_path: Optional[str | Path] = None) -> bool:
@@ -253,6 +388,6 @@ class YoloOnnxDetector(BaseDetector):
             results = decode_predictions(output, scale, w, h, self.conf, self.nms, self.classes, self.names)
         if self.fixed_category:
             for det in results:
-                det.category = self.fixed_category
+                det.category = custom_category(det.class_name, self.fixed_category)
                 det.metadata["model"] = self.model_path.stem
         return results

@@ -6,7 +6,12 @@
       "every_n": 10,
       "width": 640,
       "detector": "yolo",
-      "features": ["person", "restricted_area", "crowd", "loitering"],
+      "features": [
+        "person",
+        "restricted_area",
+        "crowd",
+        "loitering"
+      ],
       "rules": {
         "loiter_seconds": 20,
         "loiter_radius": 0.08,
@@ -18,7 +23,24 @@
           {
             "name": "taped_off_area",
             "kind": "restricted",
-            "polygon": [[0.28, 0.2], [0.7, 0.2], [0.7, 0.47], [0.28, 0.47]]
+            "polygon": [
+              [
+                0.28,
+                0.2
+              ],
+              [
+                0.7,
+                0.2
+              ],
+              [
+                0.7,
+                0.47
+              ],
+              [
+                0.28,
+                0.47
+              ]
+            ]
           }
         ]
       }
@@ -28,7 +50,13 @@
       "source": "http://192.168.1.5:4747/video",
       "every_n": 2,
       "width": 640,
-      "features": ["person", "restricted_area", "industrial_safety", "loitering", "crowd"],
+      "features": [
+        "person",
+        "restricted_area",
+        "industrial_safety",
+        "loitering",
+        "crowd"
+      ],
       "rules": {
         "loiter_seconds": 30,
         "loiter_radius": 0.15,
@@ -40,14 +68,73 @@
           {
             "name": "gate",
             "kind": "restricted",
-            "polygon": [[0.65, 0.15], [0.98, 0.15], [0.98, 0.95], [0.65, 0.95]]
+            "polygon": [
+              [
+                0.65,
+                0.15
+              ],
+              [
+                0.98,
+                0.15
+              ],
+              [
+                0.98,
+                0.95
+              ],
+              [
+                0.65,
+                0.95
+              ]
+            ]
           },
           {
             "name": "machine",
             "kind": "danger",
-            "polygon": [[0.02, 0.55], [0.3, 0.55], [0.3, 0.98], [0.02, 0.98]]
+            "polygon": [
+              [
+                0.02,
+                0.55
+              ],
+              [
+                0.3,
+                0.55
+              ],
+              [
+                0.3,
+                0.98
+              ],
+              [
+                0.02,
+                0.98
+              ]
+            ]
           }
         ]
+      }
+    },
+    {
+      "camera_id": "site1",
+      "source": "samples/videos/vtest_pedestrians.avi",
+      "detector": "auto",
+      "every_n": 3,
+      "width": 640,
+      "rules": {
+        "features": [
+          "person",
+          "ppe",
+          "restricted_area",
+          "industrial_safety",
+          "human_activity"
+        ],
+        "ppe_required": [
+          "vest"
+        ],
+        "ppe_confirm_rounds": 2,
+        "ppe_repeat_limit": 3,
+        "cooldown_seconds": 60,
+        "fall_seconds": 1.2,
+        "direction": null,
+        "zones": []
       }
     }
   ]

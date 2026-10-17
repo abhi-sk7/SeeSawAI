@@ -10,14 +10,16 @@ from cctv_ai.features import (
 
 
 class CatalogTest(unittest.TestCase):
-    def test_fifteen_numbered_unique_features(self):
-        self.assertEqual(len(FEATURES), 15)
-        self.assertEqual([f["number"] for f in FEATURES], list(range(1, 16)))
-        self.assertEqual(len(set(FEATURE_KEYS)), 15)
-        self.assertEqual(FEATURES[-1]["key"], "weapon")
+    def test_every_feature_is_numbered_and_unique(self):
+        # the numbers are the catalogue and the file names, so a gap or a repeat is a bug
+        self.assertEqual([f["number"] for f in FEATURES], list(range(1, len(FEATURES) + 1)))
+        self.assertEqual(len(set(FEATURE_KEYS)), len(FEATURES))
+        self.assertEqual(FEATURES[14]["key"], "weapon")
+        self.assertEqual(FEATURES[15]["key"], "text_ocr")
         for f in feature_catalog():
-            self.assertIn(f["status"], ("available", "needs_model", "partial", "planned"))
+            self.assertIn(f["status"], ("available", "beta", "needs_model", "partial", "planned"))
             self.assertTrue(f["name"] and f["description"])
+            self.assertTrue(f["file"].startswith("cctv_ai/features/f"))   # one file per feature
 
     def test_status_follows_the_yolo_model(self):
         with mock.patch.object(YoloOnnxDetector, "available", return_value=False):
@@ -39,7 +41,8 @@ class CatalogTest(unittest.TestCase):
             self.assertEqual(statuses["weapon"], "available")
             self.assertEqual(statuses["fire_smoke"], "available")
             self.assertEqual(statuses["ppe"], "available")
-            self.assertEqual(statuses["fight"], "planned")
+            # fight is a heuristic, not a model, so a model file cannot change it
+            self.assertEqual(statuses["fight"], "beta")
 
     def test_weapon_is_partial_with_only_the_object_model(self):
         import cctv_ai.features as features_module
@@ -61,14 +64,22 @@ class CatalogTest(unittest.TestCase):
         for name in ("fork", "person", "cell phone"):
             self.assertFalse(is_weapon_class(name), name)
 
-    def test_defaults_skip_planned_and_face_access(self):
+    def test_defaults_skip_the_beta_rules_and_face_access(self):
         defaults = default_features()
         self.assertIn("person", defaults)
         self.assertIn("restricted_area", defaults)
         self.assertIn("weapon", defaults)
-        self.assertNotIn("fight", defaults)
-        self.assertNotIn("face_access", defaults)
-        self.assertEqual(len(defaults), 11)
+        self.assertIn("fire_smoke", defaults)     # the built-in colour detector covers it
+        for opt_in in ("fight", "human_activity", "material_movement", "face_access", "ppe"):
+            self.assertNotIn(opt_in, defaults, opt_in)
+        self.assertEqual(len(defaults), 10)
+
+    def test_fire_smoke_works_without_a_trained_model(self):
+        import cctv_ai.features as features_module
+        with mock.patch.object(features_module, "custom_model_available", return_value=False):
+            fire = next(f for f in feature_catalog() if f["key"] == "fire_smoke")
+        self.assertEqual(fire["status"], "beta")   # falls back to detectors/fire_smoke_cv.py
+        self.assertEqual(fire["note"], "beta, rough accuracy")
 
 
 class ValidationTest(unittest.TestCase):
@@ -78,12 +89,11 @@ class ValidationTest(unittest.TestCase):
         self.assertEqual(parse_feature_list("person,vehicle"), {"person", "vehicle"})
         self.assertIsNone(parse_feature_list(None))
         self.assertIsNone(parse_feature_list("  "))
+        # beta features validate fine; they are simply off unless asked for
+        self.assertEqual(validate_features(["fight", "human_activity"]), {"fight", "human_activity"})
         with self.assertRaises(ValueError) as unknown:
             validate_features(["person", "teleport"])
         self.assertIn("unknown feature 'teleport'", str(unknown.exception))
-        with self.assertRaises(ValueError) as planned:
-            validate_features(["fight"])
-        self.assertIn("not built yet", str(planned.exception))
 
     def test_filter_detections_by_switch(self):
         dets = [

@@ -57,12 +57,26 @@
   .chip.planned { opacity:.4; cursor:not-allowed; }
   .legend { color:var(--muted); font-size:12px; margin-top:6px; }
   .legend .l { display:inline-block; border:1px dashed var(--muted); border-radius:10px; padding:0 6px; margin:0 4px; }
+  .legend .b { display:inline-block; border:1px solid var(--warn); color:var(--warn); border-radius:10px; padding:0 6px; margin:0 4px; }
+  .chip.beta { border-color:var(--warn); }
+  .chip.starved { box-shadow:inset 0 0 0 1px var(--warn); }
+  .chip.starved::after { content:"!"; color:var(--warn); font-weight:700; font-size:11px; }
+  .group { margin-top:10px; }
+  .group > .glabel { color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.06em; }
+  .group > .ghint { color:var(--muted); font-size:11px; margin-left:6px; text-transform:none; letter-spacing:0; }
+  .chip.beta.on { background:var(--warn); border-color:var(--warn); color:#1a1200; }
   .bar { height:8px; background:#2a2f3a; border-radius:4px; overflow:hidden; margin-top:8px; }
   .bar > div { height:100%; background:var(--accent); width:0; transition:width .4s; }
   .kv { display:grid; grid-template-columns:auto 1fr; gap:4px 12px; margin-top:8px; }
   .kv b { color:var(--muted); font-weight:500; }
   .notice { background:#1c2030; border:1px solid #2f3a55; border-radius:8px; padding:8px 10px; margin-top:10px; font-size:13px; }
   .stat { font-size:22px; font-weight:600; }
+  .counters { display:grid; grid-template-columns:repeat(auto-fit, minmax(96px, 1fr)); gap:8px; margin-top:10px; }
+  .counter { background:#141720; border:1px solid var(--line); border-radius:10px; padding:8px 10px; text-align:center; }
+  .counter .n { font-size:26px; font-weight:700; line-height:1.1; font-variant-numeric:tabular-nums; }
+  .counter .t { color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.04em; }
+  .counter.live .n { color:var(--ok); }
+  .counter.warn .n { color:var(--warn); }
 </style>
 </head>
 <body>
@@ -72,6 +86,7 @@
     <button id="tab-image" class="active">Image</button>
     <button id="tab-video">Video</button>
     <button id="tab-live">Live cameras</button>
+    <button id="tab-text">Text / OCR</button>
   </div>
   <span style="flex:1"></span>
   <label class="muted small">detector <select id="detector"><option value="auto">auto</option><option value="hog">fast, people only</option><option value="yolo">accurate, all objects</option></select></label>
@@ -85,7 +100,7 @@
       <div class="row small"><a href="#" id="feat-all">all</a><a href="#" id="feat-none">none</a></div>
     </div>
     <div id="features" class="chips"></div>
-    <div class="legend">click to switch on or off · <span class="l">dashed</span> needs a model file (hover to see which) · faded = coming soon · timing rules apply to video and live only</div>
+    <div class="legend">click to switch on or off · <span class="l">dashed</span> needs a model file · <span class="b">beta</span> is a heuristic, off until you switch it on · <strong>!</strong> means the rule is on but the detector it reads is off, so it can never fire · hover a chip to see which file implements it</div>
   </section>
 
   <section id="page-image" class="grid">
@@ -102,7 +117,8 @@
     <div class="panel">
       <div class="row between"><strong>Result</strong><button id="img-clear" class="plain small">clear</button></div>
       <div id="det-meta" class="muted" style="margin-top:6px">no image yet</div>
-      <label class="muted small">min confidence <input id="conf" type="range" min="0" max="1" step="0.05" value="0.3"> <span id="conf-val">0.30</span></label>
+      <label class="muted small">min confidence <input id="conf" type="range" min="0.1" max="0.95" step="0.05" value="0.3"> <span id="conf-val">0.30</span></label>
+      <div class="muted small">slide down to 0.10 to see faint objects the detector was not sure about, such as a small motorbike</div>
       <div id="classes-box" class="hidden" style="margin-top:10px">
         <div class="row between"><strong>Classes</strong><span id="classes-total" class="muted small"></span></div>
         <ul id="class-list" class="list" style="max-height:200px"></ul>
@@ -113,6 +129,22 @@
       </div>
       <details style="margin-top:10px"><summary class="muted small">every detection</summary><ul id="det-list" class="list"></ul></details>
       <div id="img-notice" class="notice hidden"></div>
+
+      <div id="ask-box" style="margin-top:14px; border-top:1px solid var(--line); padding-top:12px">
+        <div class="row between"><strong>Ask about this picture</strong><span id="ask-ready" class="muted small"></span></div>
+        <div class="muted small" style="margin-top:4px">Colour, clothing, who is holding what — things the object model cannot answer.</div>
+        <div class="row" style="margin-top:8px">
+          <input id="ask-q" placeholder="how many people are wearing a red shirt?" style="flex:1; min-width:150px">
+          <button id="ask-go" class="primary">ask</button>
+        </div>
+        <div class="row small" style="margin-top:6px">
+          <label class="muted small"><input id="ask-gemini" type="checkbox" checked> Gemini</label>
+          <label class="muted small"><input id="ask-grok" type="checkbox" checked> Grok</label>
+          <label class="muted small"><input id="ask-ground" type="checkbox" checked> send the boxes as context</label>
+        </div>
+        <div id="ask-warn" class="muted small" style="margin-top:6px">the picture is uploaded to Google and xAI when you ask</div>
+        <div id="ask-out" style="margin-top:10px"></div>
+      </div>
     </div>
   </section>
 
@@ -151,18 +183,66 @@
       <div class="row">
         <select id="cam-select"></select>
         <button id="cam-refresh" class="plain">refresh</button>
+        <button id="cam-load-config" class="plain">load config</button>
         <span style="flex:1"></span>
         <input id="new-id" placeholder="camera id" size="9">
         <input id="new-src" placeholder="camera index, http://phone-ip:8080/video or rtsp://..." size="34">
         <button id="cam-start" class="primary">start</button>
       </div>
+      <div class="row small" style="margin-top:8px">
+        <label class="muted small">stream quality <select id="cam-quality">
+          <option value="full">full (on this PC)</option>
+          <option value="phone" selected>phone / Wi-Fi (half size)</option>
+          <option value="slow">slow connection (quarter size)</option>
+        </select></label>
+        <span style="flex:1"></span>
+        <span id="cam-health" class="muted small"></span>
+      </div>
       <img id="stream" class="stream" alt="live stream appears here">
+      <div id="cam-counters" class="counters hidden"></div>
       <div id="cam-status" class="muted small" style="margin-top:6px"></div>
       <div class="notice">DroidCam: connect with the Windows client, then enter its webcam index (often <code>0</code> or <code>1</code>). IP Webcam: enter <code>http://&lt;phone-ip&gt;:8080/video</code>. CCTV: paste the camera's <code>rtsp://</code> address. Don't use the DroidCam Remote webpage URL as a video source.</div>
     </div>
     <div class="panel">
       <strong>Alerts</strong> <span class="muted small">(refreshes every 2 s)</span>
       <div id="alerts" style="margin-top:8px"><span class="muted">no alerts yet</span></div>
+    </div>
+  </section>
+
+  <section id="page-text" class="grid hidden">
+    <div class="panel">
+      <div id="tdrop" class="drop">
+        <div class="big">Drop a picture with text, or click to choose</div>
+        <div class="hint">a sign, a number plate, a label, a notice board, a screen</div>
+        <input id="tfile" type="file" accept="image/*" class="hidden">
+      </div>
+      <div class="row" style="margin-top:10px">
+        <label class="muted small">read at <select id="t-width">
+          <option value="1024">1024 px (fast)</option>
+          <option value="1600" selected>1600 px</option>
+          <option value="2400">2400 px (small text)</option>
+        </select> wide</label>
+        <label class="muted small">ignore text under <select id="t-minh">
+          <option value="6">6 px</option>
+          <option value="10" selected>10 px</option>
+          <option value="20">20 px</option>
+        </select></label>
+        <span style="flex:1"></span>
+        <select id="t-camera"><option value="">or read a live camera...</option></select>
+        <button id="t-read-cam" class="plain">read frame</button>
+      </div>
+      <div class="stage"><canvas id="tcanvas" width="16" height="9"></canvas></div>
+      <div id="t-status" class="muted small" style="margin-top:6px"></div>
+    </div>
+    <div class="panel">
+      <div class="row between"><strong>Text found</strong>
+        <div class="row"><button id="t-copy" class="plain small">copy</button><button id="t-clear" class="plain small">clear</button></div>
+      </div>
+      <div id="t-meta" class="muted small" style="margin-top:6px">no picture yet</div>
+      <textarea id="t-out" rows="12" readonly placeholder="the text appears here"
+        style="width:100%; margin-top:8px; background:#0f1115; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px; font:13px/1.5 ui-monospace, Consolas, monospace; resize:vertical"></textarea>
+      <div id="t-lines" style="margin-top:8px"></div>
+      <div id="t-notice" class="notice hidden"></div>
     </div>
   </section>
 </main>
@@ -195,12 +275,13 @@
   }
 
   // ---- tabs ----
-  const pages = { image: $('page-image'), video: $('page-video'), live: $('page-live') };
+  const pages = { image: $('page-image'), video: $('page-video'), live: $('page-live'), text: $('page-text') };
   function showTab(name) {
     for (const [k, el] of Object.entries(pages)) el.classList.toggle('hidden', k !== name);
     for (const k of Object.keys(pages)) $('tab-' + k).classList.toggle('active', k === name);
     if (name === 'live') loadCameras();
     if (name === 'video') { loadRuleSources(); loadSampleVideos(); }
+    if (name === 'text') loadOcrCameras();
   }
   for (const k of Object.keys(pages)) $('tab-' + k).onclick = () => showTab(k);
 
@@ -227,18 +308,56 @@
     selected = new Set(catalog.filter((f) => f.status !== 'planned' && (Array.isArray(saved) ? saved.includes(f.key) : f.default_on)).map((f) => f.key));
     renderFeatures();
   }
+  // Two groups, because this is the thing that confuses everybody: a DETECTOR looks at the
+  // pixels and costs CPU; a RULE is free logic on top of boxes a detector already made.
+  // "Person Detection" and "Restricted Area Entry" are not two ways of finding people - the
+  // first finds them, the second decides that standing inside a polygon is an incident.
+  const GROUPS = [
+    { kinds: ['detector', 'both'], label: 'Detectors',
+      hint: 'look at the pixels, cost CPU, raise no alert by themselves' },
+    { kinds: ['rule'], label: 'Rules',
+      hint: 'read the boxes above and decide what is an incident - nearly free' },
+  ];
+
+  function chipFor(f) {
+    const planned = f.status === 'planned';
+    const missing = (f.depends_on || []).filter((d) => !selected.has(d));
+    const starved = selected.has(f.key) && missing.length > 0;
+    const chip = document.createElement('span');
+    chip.className = 'chip' + (planned ? ' planned' : '') + (f.status === 'needs_model' ? ' model' : '')
+      + (f.status === 'beta' ? ' beta' : '') + (selected.has(f.key) ? ' on' : '') + (starved ? ' starved' : '');
+    chip.title = f.description
+      + (planned ? ' (coming soon)' : f.status === 'needs_model' ? ' (needs: ' + f.needs.join(', ') + ')' : f.note ? ' (' + f.note + ')' : '')
+      + (f.scope.includes('image') ? '' : ' · video and live only')
+      + ['', '',
+         f.kind === 'rule' ? 'a RULE: no boxes of its own, it reads ' + (f.depends_on || []).join(' + ') + ' boxes'
+           : f.kind === 'both' ? 'a DETECTOR with a confirmation rule on top'
+           : 'a DETECTOR: it finds the boxes, it does not alert',
+         missing.length ? '(!) ' + missing.join(' and ') + ' is switched off, so this can never fire' : '',
+         'code: ' + f.file,
+         f.detector ? 'detector: ' + f.detector : ''].filter((line, i) => i < 2 || line).join('\n');
+    chip.innerHTML = '<span class="n">' + f.number + '</span>' + esc(f.name)
+      + ((f.status === 'partial' || f.status === 'beta') && f.note ? ' <span class="n">· ' + esc(f.note) + '</span>' : '');
+    if (!planned) chip.onclick = () => { if (selected.has(f.key)) selected.delete(f.key); else selected.add(f.key); saveSel(); renderFeatures(); applyFeatures(); };
+    return chip;
+  }
+
   function renderFeatures() {
-    const box = $('features'); box.innerHTML = '';
-    for (const f of catalog) {
-      const planned = f.status === 'planned';
-      const chip = document.createElement('span');
-      chip.className = 'chip' + (planned ? ' planned' : '') + (f.status === 'needs_model' ? ' model' : '') + (selected.has(f.key) ? ' on' : '');
-      chip.title = f.description + (planned ? ' (coming soon)' : f.status === 'needs_model' ? ' (needs: ' + f.needs.join(', ') + ')' : f.note ? ' (' + f.note + ')' : '') + (f.scope.includes('image') ? '' : ' · video and live only');
-      chip.innerHTML = `<span class="n">${f.number}</span>${esc(f.name)}` + (f.status === 'partial' && f.note ? ` <span class="n">· ${esc(f.note)}</span>` : '');
-      if (!planned) chip.onclick = () => { if (selected.has(f.key)) selected.delete(f.key); else selected.add(f.key); saveSel(); renderFeatures(); applyFeatures(); };
-      box.appendChild(chip);
+    const box = $('features'); box.innerHTML = ''; box.style.display = 'block';
+    for (const g of GROUPS) {
+      const members = catalog.filter((f) => g.kinds.includes(f.kind || 'rule'));
+      if (!members.length) continue;
+      const wrap = document.createElement('div');
+      wrap.className = 'group';
+      wrap.innerHTML = '<div class="glabel">' + esc(g.label) + ' <span class="ghint">' + esc(g.hint) + '</span></div>';
+      const row = document.createElement('div'); row.className = 'chips';
+      for (const f of members) row.appendChild(chipFor(f));
+      wrap.appendChild(row);
+      box.appendChild(wrap);
     }
-    $('feat-meta').textContent = `${selected.size} on`;
+    const starved = catalog.filter((f) => selected.has(f.key) && (f.depends_on || []).some((d) => !selected.has(d)));
+    $('feat-meta').textContent = selected.size + ' on'
+      + (starved.length ? ' · ' + starved.length + ' rule' + (starved.length > 1 ? 's' : '') + ' with its detector switched off' : '');
   }
   $('feat-all').onclick = (e) => { e.preventDefault(); selected = new Set(catalog.filter((f) => f.status !== 'planned').map((f) => f.key)); saveSel(); renderFeatures(); applyFeatures(); };
   $('feat-none').onclick = (e) => { e.preventDefault(); selected = new Set(); saveSel(); renderFeatures(); applyFeatures(); };
@@ -344,11 +463,71 @@
     $('det-meta').textContent = 'detecting...';
     const fd = new FormData(); fd.append('file', blob, name || 'image.jpg');
     try {
-      const query = '?detector=' + detectorChoice() + (wanted.length ? '&features=' + encodeURIComponent(wanted.join(',')) : '');
+      // ask for everything down to 0.10 and let the slider filter: anything the detector
+      // drops server-side can never be brought back by moving the slider
+      const query = '?conf=0.1&detector=' + detectorChoice() + (wanted.length ? '&features=' + encodeURIComponent(wanted.join(',')) : '');
       const data = await (await api('/detect-image' + query, { method: 'POST', body: fd })).json();
       dets = data.detections; lastResult = data; render(); updateNotice();
     } catch (e) { $('det-meta').textContent = e.message; }
   }
+  // ---- ask a question about the picture (Gemini + Grok) ----
+  async function loadAskProviders() {
+    try {
+      const info = await (await api('/ask/providers')).json();
+      const missing = info.providers.filter((p) => !p.ready);
+      $('ask-ready').textContent = info.any_ready
+        ? info.providers.filter((p) => p.ready).map((p) => p.name + ' · ' + p.model).join('   ')
+        : 'no keys set';
+      for (const p of info.providers) {
+        const box = $('ask-' + p.name);
+        if (box) { box.disabled = !p.ready; box.checked = p.ready; }
+      }
+      if (missing.length) {
+        $('ask-warn').innerHTML = 'needs ' + missing.map((p) => `<code>${esc(p.needs)}</code>`).join(' and ') +
+          ' in a <code>.env</code> file next to <code>run_api.py</code>, then restart the server';
+      }
+    } catch (e) { $('ask-ready').textContent = ''; }
+  }
+  function renderAnswers(data) {
+    const c = data.consensus || {};
+    const tone = { agreed: 'ok', disagreed: 'warn', failed: 'danger' }[c.status] || 'muted';
+    const head = c.count != null
+      ? `<div class="counter ${c.status === 'agreed' ? 'live' : 'warn'}" style="display:inline-block;min-width:110px"><div class="n">${c.count}</div><div class="t">${esc(c.status)}</div></div>`
+      : '';
+    const cards = (data.providers || []).map((p) => {
+      if (!p.ok) return `<div class="alert"><strong>${esc(p.provider)}</strong> <span class="muted small">failed</span><br><span class="small">${esc(p.error)}</span></div>`;
+      const ev = (p.evidence || []).map((e) => `<li>${esc(e)}</li>`).join('');
+      return `<div class="panel" style="margin-top:8px">
+          <div class="row between"><strong>${esc(p.provider)}</strong>
+            <span class="muted small">${esc(p.model)} · ${Math.round(p.ms)} ms${p.confidence != null ? ' · sure ' + pct(p.confidence) : ''}</span></div>
+          ${p.count != null ? `<div class="stat" style="color:var(--accent)">${p.count}</div>` : ''}
+          <div style="margin-top:4px">${esc(p.answer || '')}</div>
+          ${ev ? `<ul class="list" style="max-height:160px">${ev}</ul>` : ''}
+        </div>`;
+    }).join('');
+    $('ask-out').innerHTML =
+      `<div class="row">${head}<span class="${tone === 'muted' ? 'muted' : ''} small" style="flex:1">${esc(c.note || '')}</span></div>` +
+      cards +
+      `<div class="muted small" style="margin-top:6px">grounded on ${data.grounded_on || 0} detected boxes · ${data.ms} ms</div>`;
+  }
+  async function askQuestion() {
+    const question = $('ask-q').value.trim();
+    if (!currentBlob) { $('ask-out').innerHTML = '<span class="muted">load a picture first</span>'; return; }
+    if (question.length < 3) { $('ask-out').innerHTML = '<span class="muted">type a question first</span>'; return; }
+    const wanted = ['gemini', 'grok'].filter((n) => $('ask-' + n).checked);
+    if (!wanted.length) { $('ask-out').innerHTML = '<span class="muted">tick at least one model</span>'; return; }
+    $('ask-go').disabled = true;
+    $('ask-out').innerHTML = '<span class="muted">asking ' + wanted.join(' and ') + '...</span>';
+    const fd = new FormData(); fd.append('file', currentBlob, currentName || 'image.jpg');
+    const q = new URLSearchParams({ question, providers: wanted.join(','), ground: $('ask-ground').checked, detector: detectorChoice() });
+    try {
+      renderAnswers(await (await api('/ask?' + q.toString(), { method: 'POST', body: fd })).json());
+    } catch (e) { $('ask-out').innerHTML = `<div class="alert"><strong>failed</strong><br>${esc(e.message)}</div>`; }
+    $('ask-go').disabled = false;
+  }
+  $('ask-go').onclick = askQuestion;
+  $('ask-q').onkeydown = (e) => { if (e.key === 'Enter') askQuestion(); };
+
   const drop = $('drop'), file = $('file');
   drop.onclick = () => file.click();
   file.onchange = () => { if (file.files[0]) analyze(file.files[0], file.files[0].name, {}); file.value = ''; };
@@ -484,20 +663,48 @@
 
   // ---- live cameras ----
   let camTimer = null;
+  // scale/quality are passed to the MJPEG endpoint: a phone on Wi-Fi does not need
+  // a 640 px stream at quality 85, and shrinking it is what keeps it real time.
+  const STREAM_PRESETS = { full: 'scale=1&quality=85&fps=15', phone: 'scale=0.5&quality=70&fps=12', slow: 'scale=0.25&quality=55&fps=6' };
+  const streamUrl = (id) => withKey(`/cameras/${encodeURIComponent(id)}/stream?` + STREAM_PRESETS[$('cam-quality').value] + '&t=' + Date.now());
+
+  function renderCounters(status) {
+    const counts = status.counts || {}, seen = status.seen || {};
+    const tiles = [
+      { n: status.people || 0, t: 'people now', cls: (status.people || 0) ? 'live' : '' },
+      { n: status.people_max || 0, t: 'most at once' },
+      { n: seen.person || 0, t: 'people total' },
+    ];
+    if ((counts.vehicle || 0) || (seen.vehicle || 0)) {
+      tiles.push({ n: counts.vehicle || 0, t: 'vehicles now', cls: (counts.vehicle || 0) ? 'live' : '' });
+      tiles.push({ n: seen.vehicle || 0, t: 'vehicles total' });
+    }
+    // faces only when the feature is on: a face count of 0 next to 8 people is confusing
+    if (status.faces != null && ((status.faces || 0) || (status.faces_seen || 0) || (status.features || []).includes('face_access'))) {
+      tiles.push({ n: status.faces || 0, t: 'faces now', cls: (status.faces || 0) ? 'live' : '' });
+      tiles.push({ n: status.faces_seen || 0, t: 'faces total' });
+    }
+    if (status.alerts) tiles.push({ n: status.alerts, t: 'alerts', cls: 'warn' });
+    const box = $('cam-counters');
+    box.classList.remove('hidden');
+    box.innerHTML = tiles.map((c) => `<div class="counter ${c.cls || ''}"><div class="n">${c.n}</div><div class="t">${esc(c.t)}</div></div>`).join('');
+  }
   async function loadCameras() {
     let cameras;
     try { cameras = (await (await api('/cameras')).json()).cameras.filter((c) => c.kind === 'camera'); }
     catch (e) { $('cam-status').textContent = e.message; return; }
     const sel = $('cam-select'); const prev = sel.value; sel.innerHTML = '';
     for (const c of cameras) { const o = document.createElement('option'); o.value = c.camera_id; o.textContent = `${c.camera_id} (${c.state})`; sel.appendChild(o); }
-    if (!cameras.length) { $('cam-status').textContent = 'no camera running. Type a source on the right and press start.'; $('stream').removeAttribute('src'); clearInterval(camTimer); return; }
+    if (!cameras.length) { $('cam-status').textContent = 'no camera running. Type a source on the right and press start.'; $('stream').removeAttribute('src'); $('cam-counters').classList.add('hidden'); clearInterval(camTimer); return; }
     sel.value = cameras.some((c) => c.camera_id === prev) ? prev : cameras[0].camera_id;
     selectCamera();
   }
   async function selectCamera() {
     const id = $('cam-select').value; if (!id) return;
-    $('stream').src = withKey(`/cameras/${encodeURIComponent(id)}/stream`);
-    clearInterval(camTimer); camTimer = setInterval(pollLive, 2000); pollLive();
+    streamRetries = 0; clearTimeout(streamTimer);   // picking a camera is a fresh start
+    $('stream').src = streamUrl(id);
+    // one second, not two: the counter should feel live next to the picture
+    clearInterval(camTimer); camTimer = setInterval(pollLive, 1000); pollLive();
     try { const s = await (await api(`/cameras/${encodeURIComponent(id)}`)).json(); if (Array.isArray(s.features)) { selected = new Set(s.features); renderFeatures(); } } catch (e) {}
   }
   async function pollLive() {
@@ -505,20 +712,55 @@
     if (!id || pages.live.classList.contains('hidden')) return;
     try {
       const s = await (await api(`/cameras/${encodeURIComponent(id)}`)).json();
-      const counts = s.counts || {}, seen = s.seen || {};
-      const vehiclesNow = counts.vehicle || 0, vehiclesTotal = seen.vehicle || 0;
+      renderCounters(s);
       const others = Object.entries(s.objects || {}).map(([k, v]) => `${v} ${k}`).join(', ');
+      const busy = s.dropped_frames ? ` · ${s.dropped_frames} frames skipped to stay live` : '';
       $('cam-status').innerHTML =
-        `<span class="stat">${s.people || 0}</span> people now (max ${s.people_max || 0}, total ${seen.person || 0}) · ` +
-        `<span class="stat">${vehiclesNow}</span> vehicles now (total passed ${vehiclesTotal})` +
-        (others ? ` · ${esc(others)}` : '') +
-        `<br><span class="muted">${esc(s.state)} · ${s.fps} fps · detect ${s.detect_ms} ms · ${s.alerts} alerts${s.last_error ? ' · ' + esc(s.last_error) : ''}</span>`;
+        (others ? `also in view: ${esc(others)}<br>` : '') +
+        `<span class="muted">${esc(s.state)} · ${s.fps} fps · detect ${s.detect_ms} ms` +
+        `${s.detect_async ? ' (on its own thread)' : ''}${busy}${s.last_error ? ' · ' + esc(s.last_error) : ''}</span>`;
       const a = await (await api('/alerts?limit=20&camera_id=' + encodeURIComponent(id))).json();
       $('alerts').innerHTML = a.alerts.map((x) => `<div class="alert ${esc(x.severity)}"><strong>${esc(x.type)}</strong> <span class="muted small">${esc(x.time)}</span><br>${esc(x.message)}</div>`).join('') || '<span class="muted">no alerts yet</span>';
     } catch (e) {}
   }
+  // An MJPEG <img> never recovers on its own when the connection drops, so reopen it -
+  // but back off and give up, because each attempt costs the server a worker thread and a
+  // camera that is down stays down.
+  let streamRetries = 0, streamTimer = null;
+  $('stream').onerror = () => {
+    const id = $('cam-select').value;
+    if (!id || pages.live.classList.contains('hidden')) return;
+    if (streamRetries >= 5) { $('cam-health').textContent = 'stream stopped · press refresh to try again'; return; }
+    const wait = 2000 * Math.pow(1.6, streamRetries++);
+    $('cam-health').textContent = `stream dropped, retrying in ${Math.round(wait / 1000)}s (${streamRetries}/5)`;
+    clearTimeout(streamTimer);
+    streamTimer = setTimeout(async () => {
+      if ($('cam-select').value !== id || pages.live.classList.contains('hidden')) return;
+      try {   // only reopen a camera that is actually running
+        const s = await (await api(`/cameras/${encodeURIComponent(id)}`)).json();
+        if (!s.alive) { $('cam-health').textContent = 'camera is not running'; return; }
+      } catch (e) { $('cam-health').textContent = 'server not reachable'; return; }
+      $('stream').src = streamUrl(id);
+    }, wait);
+  };
+  $('stream').onload = () => { streamRetries = 0; $('cam-health').textContent = ''; };
+  $('cam-quality').onchange = () => { const id = $('cam-select').value; if (id) $('stream').src = streamUrl(id); };
   $('cam-select').onchange = selectCamera;
   $('cam-refresh').onclick = loadCameras;
+  $('cam-load-config').onclick = async () => {
+    $('cam-status').textContent = 'starting configured cameras...';
+    try {
+      const result = await (await api('/cameras/load?path=cameras.json', { method: 'POST' })).json();
+      const started = result.started || [];
+      const alreadyRunning = result.already_running || [];
+      $('cam-status').textContent = started.length || alreadyRunning.length
+        ? `started: ${started.join(', ') || 'none'}${alreadyRunning.length ? ` · already running: ${alreadyRunning.join(', ')}` : ''}`
+        : 'no cameras are configured';
+      await loadCameras();
+    } catch (e) {
+      $('cam-status').textContent = 'failed to load config: ' + e.message;
+    }
+  };
   $('cam-start').onclick = async () => {
     const body = { camera_id: $('new-id').value.trim() || 'cam1', source: $('new-src').value.trim(), every_n: 2, width: 640, features: selectedList(), detector: detectorChoice() };
     if (!body.source) { $('cam-status').textContent = 'enter a source first'; return; }
@@ -527,7 +769,113 @@
     loadCameras();
   };
 
-  function boot() { checkHealth(); loadFeatures(); loadSamples(); }
+  // ---- Text / OCR ----
+  const tcanvas = $('tcanvas'), tctx = tcanvas.getContext('2d');
+  let tImg = null, tResult = null;
+
+  function tnotice(text) { const n = $('t-notice'); n.classList.toggle('hidden', !text); n.innerHTML = text || ''; }
+
+  async function ocrStatus() {
+    try {
+      const s = await (await api('/ocr/status')).json();
+      if (!s.ready) {
+        tnotice(`The two text models are not installed yet. Run <code>${esc(s.install)}</code> in the project folder (about 36 MB, once), then restart the server.`);
+        return false;
+      }
+      $('t-status').textContent = `${s.detection_model} + ${s.recognition_model} · ${s.note}`;
+      return true;
+    } catch (e) { tnotice('could not reach the server: ' + esc(e.message)); return false; }
+  }
+
+  function drawText() {
+    if (!tImg) return;
+    tcanvas.width = tImg.naturalWidth || tImg.width;
+    tcanvas.height = tImg.naturalHeight || tImg.height;
+    tctx.drawImage(tImg, 0, 0);
+    if (!tResult) return;
+    const lw = Math.max(2, Math.round(tcanvas.width / 500));
+    const fontPx = Math.max(13, Math.round(tcanvas.width / 55));
+    tctx.font = `600 ${fontPx}px system-ui, sans-serif`;
+    tctx.lineWidth = lw;
+    for (const word of tResult.words || []) {
+      const [x1, y1, x2, y2] = word.bbox;
+      tctx.strokeStyle = '#3ecf8e';
+      tctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+      const label = word.class_name;
+      const tw = tctx.measureText(label).width + 8, th = fontPx + 6;
+      const ly = y1 - th < 0 ? y2 : y1 - th;
+      tctx.fillStyle = 'rgba(62,207,142,.9)';
+      tctx.fillRect(x1, ly, tw, th);
+      tctx.fillStyle = '#06130d';
+      tctx.fillText(label, x1 + 4, ly + fontPx);
+    }
+  }
+
+  function showText(data) {
+    tResult = data;
+    $('t-out').value = data.text || '';
+    $('t-meta').textContent = data.word_count
+      ? `${data.word_count} word${data.word_count === 1 ? '' : 's'} in ${data.lines.length} line${data.lines.length === 1 ? '' : 's'} · ${data.time_ms} ms · ${data.source}`
+      : `no text found · ${data.time_ms} ms · try a wider read size, or get closer`;
+    $('t-lines').innerHTML = (data.lines || []).map((l, i) =>
+      `<div class="row between small" style="padding:4px 0;border-bottom:1px solid var(--line)">
+         <span>${esc(l.text)}</span><span class="muted">line ${i + 1} · ${pct(l.confidence)}</span></div>`).join('');
+    drawText();
+  }
+
+  async function readImage(blob, name) {
+    if (!(await ocrStatus())) return;
+    tImg = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = URL.createObjectURL(blob); });
+    tResult = null; drawText();
+    $('t-meta').textContent = 'reading...';
+    const fd = new FormData(); fd.append('file', blob, name || 'image.jpg');
+    const q = new URLSearchParams({ max_width: $('t-width').value, min_height: $('t-minh').value });
+    try {
+      showText(await (await api('/ocr?' + q.toString(), { method: 'POST', body: fd })).json());
+    } catch (e) { $('t-meta').textContent = e.message; }
+  }
+
+  async function readCameraFrame() {
+    const id = $('t-camera').value;
+    if (!id) { $('t-meta').textContent = 'pick a running camera first'; return; }
+    if (!(await ocrStatus())) return;
+    $('t-meta').textContent = 'grabbing a frame and reading it...';
+    try {
+      const shot = await (await api(`/cameras/${encodeURIComponent(id)}/snapshot`)).blob();
+      tImg = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = URL.createObjectURL(shot); });
+      const q = new URLSearchParams({ camera_id: id, max_width: $('t-width').value, min_height: $('t-minh').value });
+      showText(await (await api('/ocr?' + q.toString(), { method: 'POST' })).json());
+    } catch (e) { $('t-meta').textContent = e.message; }
+  }
+
+  async function loadOcrCameras() {
+    try {
+      const list = (await (await api('/cameras')).json()).cameras;
+      const sel = $('t-camera'); const prev = sel.value;
+      sel.innerHTML = '<option value="">or read a live camera...</option>';
+      for (const c of list) { const o = document.createElement('option'); o.value = c.camera_id; o.textContent = `${c.camera_id} (${c.state})`; sel.appendChild(o); }
+      if (prev) sel.value = prev;
+    } catch (e) {}
+  }
+
+  const tdrop = $('tdrop'), tfile = $('tfile');
+  tdrop.onclick = () => tfile.click();
+  tfile.onchange = () => { if (tfile.files[0]) readImage(tfile.files[0], tfile.files[0].name); tfile.value = ''; };
+  tdrop.addEventListener('dragover', (e) => { e.preventDefault(); tdrop.classList.add('over'); });
+  tdrop.addEventListener('dragleave', () => tdrop.classList.remove('over'));
+  tdrop.addEventListener('drop', (e) => { e.preventDefault(); tdrop.classList.remove('over'); const f = e.dataTransfer.files[0]; if (f) readImage(f, f.name); });
+  $('t-read-cam').onclick = readCameraFrame;
+  $('t-copy').onclick = async () => {
+    try { await navigator.clipboard.writeText($('t-out').value); $('t-meta').textContent = 'copied to the clipboard'; }
+    catch (e) { $('t-out').select(); }
+  };
+  $('t-clear').onclick = () => {
+    tImg = null; tResult = null; tcanvas.width = 16; tcanvas.height = 9;
+    $('t-out').value = ''; $('t-lines').innerHTML = ''; $('t-meta').textContent = 'no picture yet'; tnotice('');
+  };
+  for (const id of ['t-width', 't-minh']) $(id).onchange = () => { if (tImg && tResult) $('t-meta').textContent = 'drop the picture again to re-read it at this size'; };
+
+  function boot() { checkHealth(); loadFeatures(); loadSamples(); loadAskProviders(); ocrStatus(); }
   boot();
 })();
 </script>

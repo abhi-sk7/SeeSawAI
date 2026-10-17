@@ -3,7 +3,7 @@
   py download_models.py
 
 Fetches YOLOX (about 36 MB) from github.com/opencv/opencv_zoo into models/. The download
-resumes by itself if the connection drops. After it, the API, live.py and the web page
+resumes by itself if the connection drops. After it, the API, run_live.py and the web page
 recognise 80 COCO object types instead of people only. If you prefer YOLOv8n, export it on
 Colab instead (see README) and skip this script.
 """

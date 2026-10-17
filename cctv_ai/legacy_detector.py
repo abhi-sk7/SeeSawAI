@@ -1,3 +1,12 @@
+"""The first detector this project had, kept only for the four original upload endpoints.
+
+    POST /detect        POST /detect-people        POST /detect-faces        POST /alerts
+
+It runs HOG for people plus SSD and Haar cascades for faces over one photo and returns plain
+dicts. Everything it does, POST /detect-image does better (any model, feature switches,
+confidence thresholds), so prefer that one in new code. Nothing in the live pipeline touches
+this file - that path is detectors/ -> tracking.py -> features/ -> rule_engine.py -> pipeline.py.
+"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -7,7 +16,8 @@ from urllib.request import urlretrieve
 import cv2
 import numpy as np
 
-from .config import DEFAULT_CONF, FACE_MODEL, FACE_PROTO
+from .config import DEFAULT_CONF
+from .detectors.face_yunet import FaceDetector
 
 
 def find_camera_index(max_index=10):
@@ -57,7 +67,7 @@ class CCTVDetector:
         self.hog = cv2.HOGDescriptor()
         self.hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
 
-        self.face_net = None
+        self.face_detector = None
         self.face_model_ready = False
         self._load_face_detector()
 
@@ -68,50 +78,20 @@ class CCTVDetector:
             cv2.data.haarcascades + "haarcascade_profileface.xml"
         )
 
-    def _download_face_model(self):
-        if FACE_PROTO.exists() and FACE_MODEL.exists():
-            return
-
-        FACE_PROTO.parent.mkdir(parents=True, exist_ok=True)
-        proto_url = "https://raw.githubusercontent.com/opencv/opencv/master/samples/dnn/face_detector/deploy.prototxt"
-        model_url = "https://raw.githubusercontent.com/opencv/opencv_3rdparty/dnn_samples_face_detector_20170830/res10_300x300_ssd_iter_140000.caffemodel"
-
-        try:
-            urlretrieve(proto_url, str(FACE_PROTO))
-            urlretrieve(model_url, str(FACE_MODEL))
-        except Exception:
-            raise FileNotFoundError("Face detection model not available. Download failed.")
-
     def _load_face_detector(self):
+        """YuNet, the same detector the live pipeline uses. The Caffe model this class once
+        loaded cannot be read at all by OpenCV 5, and failed silently when it could not."""
         try:
-            self._download_face_model()
-            self.face_net = cv2.dnn.readNetFromCaffe(str(FACE_PROTO), str(FACE_MODEL))
-            self.face_model_ready = True
+            self.face_detector = FaceDetector(conf=self.conf)
+            self.face_model_ready = self.face_detector.ready
         except Exception:
-            self.face_net = None
+            self.face_detector = None
             self.face_model_ready = False
 
     def _dnn_face_boxes(self, frame: np.ndarray):
-        if self.face_net is None or not self.face_model_ready:
+        if not self.face_model_ready or self.face_detector is None:
             return []
-
-        h, w = frame.shape[:2]
-        blob = cv2.dnn.blobFromImage(frame, 1.0, (300, 300), (104.0, 177.0, 123.0))
-        self.face_net.setInput(blob)
-        detections = self.face_net.forward()
-        results = []
-
-        for i in range(detections.shape[2]):
-            confidence = float(detections[0, 0, i, 2])
-            if confidence > self.conf:
-                box = detections[0, 0, i, 3:7] * np.array([w, h, w, h])
-                x1, y1, x2, y2 = [int(v) for v in box]
-                x1 = max(0, x1)
-                y1 = max(0, y1)
-                x2 = min(w, x2)
-                y2 = min(h, y2)
-                results.append((x1, y1, x2, y2, confidence))
-        return results
+        return [(*det.bbox, det.confidence) for det in self.face_detector.detect(frame)]
 
     def _haar_face_boxes(self, gray: np.ndarray):
         results = []

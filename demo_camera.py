@@ -1,12 +1,15 @@
 """Fake camera for demos and tests: an MJPEG stream on http://127.0.0.1:8765/video.
 
-It pans a photo with people back and forth so the person detector, tracker and zone
-rules have something to work on when no phone or CCTV camera is available. The photo is
-the sample image that ships inside the ultralytics package; without it, white "person"
-blocks are used instead.
+Point a camera at it when no phone or CCTV camera is to hand. It looks exactly like an IP
+Webcam stream to the rest of the project, so the whole live path - the reader thread, the
+detection thread, the counter and the MJPEG stream - gets exercised for real.
 
-  py demo_camera.py               # serve on port 8765
-  py live.py http://127.0.0.1:8765/video --camera cam1
+  py demo_camera.py                                      # a moving shape
+  py demo_camera.py --video samples/videos/vtest_pedestrians.avi   # a real clip, on a loop
+  py run_live.py http://127.0.0.1:8765/video --camera cam1
+
+--video is the useful one: it replays any clip as though it were a live camera, so you can
+watch the people counter work on real footage before the real camera is installed.
 """
 from __future__ import annotations
 
@@ -50,16 +53,45 @@ def load_scene(photo=None):
 
 
 class DemoCamera:
-    def __init__(self, fps: float = 10.0, sweep_seconds: float = 8.0, photo=None, label: str = "DEMO CAM"):
-        self.sprite, self.kind = load_scene(photo)
+    def __init__(self, fps: float = 10.0, sweep_seconds: float = 8.0, photo=None, label: str = "DEMO CAM",
+                 video=None):
+        self.video = str(video) if video else None
+        self.frames = self._load_video(self.video) if self.video else None
+        if self.frames:
+            self.kind = f"clip {Path(self.video).name}, {len(self.frames)} frames on a loop"
+            self.sprite = None
+        else:
+            self.sprite, self.kind = load_scene(photo)
         self.fps = fps
         self.label = label
         self.sweep_frames = max(1, int(sweep_seconds * fps))
-        self.travel = max(0, FRAME_W - self.sprite.shape[1])
+        self.travel = 0 if self.sprite is None else max(0, FRAME_W - self.sprite.shape[1])
         self.started = time.time()
+
+    @staticmethod
+    def _load_video(path, max_frames: int = 900):
+        """Read the clip into memory once, so replaying it costs nothing."""
+        cap = cv2.VideoCapture(str(path))
+        if not cap.isOpened():
+            raise SystemExit(f"cannot open {path}")
+        frames = []
+        while len(frames) < max_frames:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            frames.append(cv2.resize(frame, (FRAME_W, FRAME_H)))
+        cap.release()
+        if not frames:
+            raise SystemExit(f"no frames in {path}")
+        return frames
 
     def render(self, index: int) -> np.ndarray:
         """One BGR frame of the moving scene."""
+        if self.frames:
+            canvas = self.frames[index % len(self.frames)].copy()
+            cv2.putText(canvas, f"{self.label} {time.strftime('%H:%M:%S')}", (8, FRAME_H - 10),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1, cv2.LINE_AA)
+            return canvas
         canvas = np.full((FRAME_H, FRAME_W, 3), 40, np.uint8)
         phase = (index % (2 * self.sweep_frames)) / self.sweep_frames  # 0..2
         progress = phase if phase <= 1 else 2 - phase                   # ping-pong 0..1..0
@@ -122,9 +154,11 @@ def main(argv=None) -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--fps", type=float, default=10.0)
+    parser.add_argument("--video", help="replay this clip on a loop instead of the moving shape")
+    parser.add_argument("--photo", help="pan this photo instead of the built-in scene")
     args = parser.parse_args(argv)
 
-    camera = DemoCamera(fps=args.fps)
+    camera = DemoCamera(fps=args.fps, video=args.video, photo=args.photo)
     server = Server((args.host, args.port), make_handler(camera))
     print(f"demo camera ({camera.kind}) at http://{args.host}:{args.port}/video  Ctrl+C to stop", flush=True)
     try:
