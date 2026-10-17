@@ -89,32 +89,39 @@ Inference yahan OpenCV DNN se chalegi, torch ki zaroorat nahi.
 > labelled frames bhi public dataset se zyada farak laate hain, kyunki aapka camera angle,
 > lighting aur helmet colour hi asli distribution hai.
 
-### 2b. Colab cells
+### 2b. Colab notebook — [`colab/train_ppe.ipynb`](colab/train_ppe.ipynb)
 
-```python
-!pip install -q ultralytics
-```
+Cells yahan dobara likhne ki zaroorat nahi. Wo notebook Colab me kholo
+(**Runtime > Change runtime type > T4 GPU**) aur upar se neeche chala do — wo teeno file
+(`ppe.onnx`, `ppe.names`, `ppe.json`) banake ek zip me download kar deta hai.
 
-```python
-# Roboflow se YOLOv8 format me dataset download karo (data.yaml saath aata hai),
-# ya Mendeley zip ko YOLO format me rakho: images/ + labels/ + data.yaml
-from ultralytics import YOLO
+| notebook step | kya karta hai |
+|---|---|
+| GPU cell | GPU laga hai ya nahi, aur `ultralytics` install |
+| 1 | dataset — Roboflow download (API key paste karni hai) **ya** apna zip upload |
+| 2 | class map — jo bhi dataset ho, sabko ek vocabulary me laata hai, aur final class list **training se pehle** print karta hai |
+| 3 | train `yolov8n`, imgsz 640, site wali augmentation |
+| 4 | validate — **per-class** mAP, instance count ke saath |
+| 5 | export, 416 aur 320 dono (2c) |
+| 6 | `ppe.names` + `ppe.json` likhta hai aur zip karta hai (2d) |
+| 7 | local pe kya karna hai (3 aur 4) |
 
-model = YOLO("yolov8n.pt")          # n = nano. CPU deploy ke liye yahi.
-model.train(
-    data="/content/dataset/data.yaml",
-    epochs=60,
-    imgsz=640,                       # train bada, export chhota (neeche dekho)
-    batch=16,
-    patience=15,
-    hsv_v=0.5, degrees=5, scale=0.5, fliplr=0.5,   # site lighting/angle variation
-)
-```
+Teen cheezein us notebook me jaan-boojh kar hain, kyunki teenon silent failure hain:
+
+- **`ppe.names` haath se copy nahi hoti** — model ke apne `model.names` se nikalti hai. Order ek
+  jagah bhi hil gaya to helmet vest ban jaata hai aur **error kahin nahi aata**.
+- **Validate per-class hai.** 300 gloves wali class 20,000 helmet ke neeche overall mAP50 me
+  chhup jaati hai, aur ye baat deploy ke teen hafte baad pata chalti hai.
+- **`person` class vocabulary me rehti hai**, isliye ek hi model person aur PPE dono deta hai.
+  Drop kar di to `"detector": "custom"` pe person count 0 ho jaata hai.
 
 `yolov8n` hi lo, `s` ya `m` nahi — bade model is CPU pe 3-4x slow honge aur 640px ka number
 upar table me dikh raha hai.
 
 ### 2c. Export — yahi step real-time decide karta hai
+
+*Notebook ka step 5 ye dono export khud kar deta hai. Neeche wali baat samajhne ke liye hai —
+haath se chalane ke liye nahi.*
 
 ```python
 # 416: accuracy aur speed ka balance. Ek camera ke liye yahi default rakho.
@@ -132,6 +139,9 @@ model.export(format="onnx", opset=12, imgsz=320, simplify=True)
   Helmet chhoti object hai — 320 pe door ke worker ka helmet gayab ho sakta hai.
 
 ### 2d. Teen files `models/` me copy karo
+
+*Notebook ka step 6 ye teeno file khud likh ke zip kar deta hai. Yahan sirf contract likha hai —
+kis file ka kya matlab hai, aur kabhi haath se banani padi to kya dhyan rakhna hai.*
 
 ```
 models/ppe.onnx     <- export kiya hua best.onnx, rename karke
