@@ -1,0 +1,29 @@
+# The model registry: which weights are live, and what came before them.
+# scripts/train.py writes a new version here; the platform loads whichever is `active`.
+
+device: auto            # auto, cpu or cuda. auto uses the GPU when OpenCV was built with it
+
+performance_profile: balanced
+profiles:
+  low_resource:         # an old CPU: fewer modules, smaller inputs, less often
+    max_concurrent_modules: 2
+    input_scale: 0.6
+    detect_every_n: 4
+  balanced:
+    max_concurrent_modules: 4
+    input_scale: 1.0
+    detect_every_n: 2
+  high_accuracy:        # a GPU box: everything, full size, every frame
+    max_concurrent_modules: 8
+    input_scale: 1.0
+    detect_every_n: 1
+
+registry:
+  person:
+    active: v1
+    versions:
+      - {version: v1, file: models/person.onnx, dataset: coco+crowdhuman, map50: null, trained: null}
+  fire_smoke:
+    active: v1
+    versions:
+      - {version: v1, file: models/fire_smoke.onnx, dataset: fasdd+figlib, map50: null, trained: null}

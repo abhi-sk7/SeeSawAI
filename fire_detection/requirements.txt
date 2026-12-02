@@ -1,0 +1,4 @@
+# Local inference only. No torch, no ultralytics: those are needed on Colab for training,
+# not on the machine that watches the camera.
+opencv-contrib-python>=4.8
+numpy>=1.24

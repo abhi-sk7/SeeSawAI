@@ -1,0 +1,94 @@
+key: ppe
+name: PPE Detection
+description: Helmet, safety vest, gloves, mask, goggles — and who is missing them.
+task: detection
+
+weights: models/ppe.onnx
+model_version: v1
+input_size: 640
+conf: 0.40
+nms: 0.45
+
+# The unified class list. Three source datasets below use three different vocabularies and
+# three different id orders; class_map pulls them all into this one.
+classes: [helmet, safety-vest, gloves, mask, goggles, boots, head]
+
+depends_on: [person]      # the violation rule needs person boxes
+every_n_frames: 3         # PPE does not change frame to frame; every 3rd is plenty
+priority: 4
+
+datasets:
+  # Biggest and best for accuracy: 8,099 images, 75,994 instances, real industrial scenes
+  # rather than only construction sites. Non-commercial, so prototype with it and fine-tune
+  # on your own footage before you ship.
+  - name: sh17
+    path: data/raw/sh17
+    commercial: false
+    licence: CC BY-NC-SA 4.0
+    url: https://github.com/ahmadmughees/SH17dataset
+    source_classes: [person, head, face, glasses, face_mask_medical, face_guard, ear,
+                     earmuffs, hands, gloves, foot, shoes, safety_vest, tools, helmet,
+                     medical_suit, safety_suit]
+    class_map:
+      helmet: helmet
+      safety_vest: safety-vest
+      gloves: gloves
+      face_mask_medical: mask
+      glasses: goggles
+      shoes: boots
+      head: head                 # kept: the violation rule needs to know where the head is
+      person: null               # person comes from the person module, not from here
+      face: null
+      face_guard: null
+      ear: null
+      earmuffs: null
+      hands: null
+      foot: null
+      tools: null
+      medical_suit: null
+      safety_suit: null
+
+  # Commercially clean, 2,286 images at 640x640. Smaller, but these weights can be sold.
+  - name: mendeley_ppe_v6
+    path: data/raw/mendeley_ppe
+    commercial: true
+    licence: CC BY 4.0
+    url: https://data.mendeley.com/datasets/zkzghjvpn2/6
+    source_classes: [helmet, vest]
+    class_map: {helmet: helmet, vest: safety-vest}
+
+  - name: mendeley_ppe_5class
+    path: data/raw/mendeley_ppe_5class
+    commercial: true
+    licence: CC BY 4.0
+    url: https://data.mendeley.com/datasets/8vf7z6v5sb
+    source_classes: [helmet, vest, gloves, boots, goggles]
+    class_map:
+      helmet: helmet
+      vest: safety-vest
+      gloves: gloves
+      boots: boots
+      goggles: goggles
+
+  - name: site_footage
+    path: data/raw/site_ppe
+    commercial: true
+    licence: owned
+    source_classes: [helmet, safety-vest, gloves, mask, goggles, boots, head]
+    class_map: {}                # already in the unified vocabulary
+
+# How a violation is decided. See module.py for why this beats a "no-helmet" class.
+violation:
+  require: [helmet, safety-vest]   # what a worker must be wearing on this site
+  head_region: 0.30                # the top 30% of a person box is where a helmet belongs
+  overlap: 0.45                    # this much of the PPE box must sit inside the person box
+  confirm_frames: 3                # frames a violation must persist before it is an alert
+
+training:
+  base_model: yolo11s.pt           # s, not n: PPE items are small and easily missed
+  epochs: 80
+  batch: 16
+  imgsz: 640
+  patience: 20
+  augment: {hsv_h: 0.015, hsv_s: 0.8, hsv_v: 0.5, fliplr: 0.5, degrees: 5, scale: 0.5,
+            mosaic: 1.0, close_mosaic: 10}

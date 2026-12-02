@@ -1,0 +1,57 @@
+key: activity_fall
+name: Human Activity & Fall Detection
+description: Labels each person standing, walking, running or fallen, from pose over time.
+task: pose
+
+weights: models/pose.onnx          # YOLO11n-pose, 17 COCO keypoints
+model_version: v1
+input_size: 640
+conf: 0.40
+nms: 0.45
+classes: [standing, walking, running, sitting, fallen]
+
+depends_on: [person]
+every_n_frames: 3
+priority: 6
+
+# Pose, not bounding boxes. A box can tell you "wide and low", which catches somebody lying
+# down and also catches somebody crouching to tie a shoelace. Keypoints tell you where the
+# shoulders and hips actually are, which separates the two.
+datasets:
+  - name: caucafall
+    path: data/raw/caucafall
+    commercial: true
+    licence: CC BY 4.0 (Mendeley)
+    url: https://data.mendeley.com/datasets/7w7fccy7ky/4
+    source_classes: [fall, no_fall]
+    class_map: {fall: fallen, no_fall: standing}
+    # Chosen over UP-Fall deliberately: UP-Fall is 17 volunteers acting in a lab with
+    # wearables on. CAUCAFall is an uncontrolled room - changing light, occlusion, odd angles -
+    # which is what a real corridor looks like.
+
+  - name: coco_pose
+    path: data/raw/coco_pose
+    commercial: true
+    licence: CC BY 4.0 (annotations)
+    url: https://cocodataset.org
+    source_classes: [person]
+    class_map: {person: standing}
+
+  - name: site_footage
+    path: data/raw/site_activity
+    commercial: true
+    licence: owned
+    source_classes: [standing, walking, running, sitting, fallen]
+    class_map: {}
+
+activity:
+  stand_speed: 0.08      # box diagonals per second below which somebody is standing still
+  run_speed: 0.55        # above this they are running
+  fall_seconds: 1.2      # a fallen pose held this long is a fall, not a stumble
+  torso_angle: 55        # degrees from vertical: shoulders-to-hips lying down rather than upright
+
+training:
+  base_model: yolo11n-pose.pt
+  epochs: 60
+  batch: 16
+  imgsz: 640

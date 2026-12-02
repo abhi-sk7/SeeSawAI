@@ -1,0 +1,165 @@
+key: vehicle
+name: Vehicle Detection
+description: Car, truck, bus, motorcycle, bicycle — counted separately from people.
+task: detection
+weights: models/object_detection_yolox_2022nov.onnx
+model_version: yolox_coco
+input_size: 640
+conf: 0.35
+nms: 0.45
+classes:
+- person
+- bicycle
+- car
+- motorcycle
+- airplane
+- bus
+- train
+- truck
+- boat
+- traffic light
+- fire hydrant
+- stop sign
+- parking meter
+- bench
+- bird
+- cat
+- dog
+- horse
+- sheep
+- cow
+- elephant
+- bear
+- zebra
+- giraffe
+- backpack
+- umbrella
+- handbag
+- tie
+- suitcase
+- frisbee
+- skis
+- snowboard
+- sports ball
+- kite
+- baseball bat
+- baseball glove
+- skateboard
+- surfboard
+- tennis racket
+- bottle
+- wine glass
+- cup
+- fork
+- knife
+- spoon
+- bowl
+- banana
+- apple
+- sandwich
+- orange
+- broccoli
+- carrot
+- hot dog
+- pizza
+- donut
+- cake
+- chair
+- couch
+- potted plant
+- bed
+- dining table
+- toilet
+- tv
+- laptop
+- mouse
+- remote
+- keyboard
+- cell phone
+- microwave
+- oven
+- toaster
+- sink
+- refrigerator
+- book
+- clock
+- vase
+- scissors
+- teddy bear
+- hair drier
+- toothbrush
+every_n_frames: 1
+priority: 2
+datasets:
+- name: coco_vehicle
+  path: data/raw/coco
+  commercial: true
+  licence: CC BY 4.0 (annotations); images are Flickr, check per-image terms
+  url: https://cocodataset.org
+  source_classes:
+  - person
+  - bicycle
+  - car
+  - motorcycle
+  - airplane
+  - bus
+  - train
+  - truck
+  - boat
+  class_map:
+    car: car
+    truck: truck
+    bus: bus
+    motorcycle: motorcycle
+    bicycle: bicycle
+    person: null
+    airplane: null
+    train: null
+    boat: null
+- name: ua_detrac
+  path: data/raw/ua_detrac
+  commercial: false
+  licence: research only
+  url: https://detrac-db.rit.albany.edu
+  source_classes:
+  - car
+  - bus
+  - van
+  - others
+  class_map:
+    car: car
+    bus: bus
+    van: truck
+    others: null
+- name: site_footage
+  path: data/raw/site_vehicle
+  commercial: true
+  licence: owned
+  source_classes:
+  - car
+  - truck
+  - bus
+  - motorcycle
+  - bicycle
+  class_map: {}
+training:
+  base_model: yolo11n.pt
+  epochs: 60
+  batch: 32
+  imgsz: 640
+  patience: 15
+  augment:
+    hsv_h: 0.015
+    hsv_s: 0.7
+    hsv_v: 0.4
+    fliplr: 0.5
+    degrees: 3
+    scale: 0.5
+    mosaic: 1.0
+    close_mosaic: 10
+report_classes:
+- car
+- truck
+- bus
+- motorcycle
+- bicycle

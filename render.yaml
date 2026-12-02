@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: netra-ai
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: CCTV_API_KEYS
+        generateValue: true

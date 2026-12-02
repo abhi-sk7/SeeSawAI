@@ -1,0 +1,51 @@
+key: fight
+name: Violence / Fight Detection
+description: Temporal model over a clip of frames - not an object detector.
+task: temporal
+
+weights: models/fight_x3d.onnx
+model_version: v1
+input_size: 224
+conf: 0.70              # high on purpose: a false "fight" alert is expensive to be wrong about
+classes: [non_violent, violent]
+
+depends_on: [person]
+every_n_frames: 4
+priority: 5
+
+# A fight is not a thing you can see in one frame - it is a pattern over time. An object
+# detector asked to classify "fight" learns "two people close together", which fires on a
+# handshake and a hug. These are video datasets and the model takes a clip, not an image.
+datasets:
+  - name: rwf_2000
+    path: data/raw/rwf_2000
+    commercial: false
+    licence: research
+    url: https://github.com/mchengny/RWF2000-Video-Database-for-Violence-Detection
+    source_classes: [non_violent, violent]
+    class_map: {non_violent: non_violent, violent: violent}
+    # 2,000 clips, and every one is real surveillance footage - which is why it beats the
+    # movie-scene datasets for this job. Film fights are lit and framed; CCTV fights are not.
+
+  - name: site_footage
+    path: data/raw/site_fight
+    commercial: true
+    licence: owned
+    source_classes: [non_violent, violent]
+    class_map: {}
+
+clip:
+  frames: 16            # frames fed to the model per decision
+  stride: 2             # sample every 2nd frame: 16 frames covers ~2 s at 15 fps
+  size: 224
+
+confirm:
+  hits: 3
+  window: 5
+  cooldown: 30.0
+
+training:
+  base_model: x3d_s     # X3D-S: small 3D CNN, a reasonable CPU/accuracy point for clips
+  epochs: 40
+  batch: 8
+  lr: 0.0001

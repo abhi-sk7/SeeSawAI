@@ -1,0 +1,54 @@
+key: crowd
+name: Crowd Detection / Counting
+description: How many people in an area, by density rather than by counting boxes.
+task: density
+
+weights: models/crowd.onnx
+model_version: v1
+input_size: 640
+conf: 0.30
+classes: [person]
+
+depends_on: [person]
+every_n_frames: 5        # crowd size does not change in a tenth of a second
+priority: 6
+
+# Why not just count person boxes: in a dense crowd the boxes overlap so heavily that NMS
+# merges them, and the count silently saturates - 40 people read as 12. A density model counts
+# heads without needing a separable box for each one. Below ~15 people the box count is fine
+# and cheaper, so the module uses boxes when it can and the density model when it must.
+datasets:
+  - name: nwpu_crowd
+    path: data/raw/nwpu_crowd
+    commercial: false
+    licence: research
+    url: https://www.crowdbenchmark.com
+    source_classes: [person]
+    class_map: {person: person}
+
+  - name: jhu_crowd_plusplus
+    path: data/raw/jhu_crowd
+    commercial: false
+    licence: research
+    url: http://www.crowd-counting.com
+    source_classes: [person]
+    class_map: {person: person}
+
+  - name: site_footage
+    path: data/raw/site_crowd
+    commercial: true
+    licence: owned
+    source_classes: [person]
+    class_map: {}
+
+crowd:
+  box_count_limit: 15    # above this many boxes, trust the density model instead
+  smoothing: 5           # median over this many readings: one noisy frame must not alarm
+  levels: {low: 5, medium: 15, high: 30, critical: 60}
+
+training:
+  base_model: yolo11n.pt
+  epochs: 80
+  batch: 16
+  imgsz: 640
+  patience: 20

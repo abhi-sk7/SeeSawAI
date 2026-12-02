@@ -71,7 +71,7 @@ def main(argv=None) -> int:
     alerts = AlertManager(cooldown_seconds=rules.cooldown_seconds, log_path=log_path)
     alerts.subscribe(lambda a: print(f"ALERT {a.as_dict()['time']} [{a.severity}] {a.type}: {a.message}", flush=True))
 
-    window = f"SeeSaw AI - {args.camera}"
+    window = f"Netra AI - {args.camera}"
     writer = None
 
     def on_frame(frame, worker):

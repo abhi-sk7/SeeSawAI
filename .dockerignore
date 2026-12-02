@@ -1,0 +1,9 @@
+.git
+.venv
+.env
+api_keys.txt
+uploads
+models
+fire_detection
+surveillance-ai
+**/__pycache__

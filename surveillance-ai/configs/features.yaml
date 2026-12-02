@@ -1,0 +1,28 @@
+# Which modules each client gets. The same codebase serves all of them; a module that is not
+# listed is never imported, never loaded and never costs a millisecond of CPU.
+
+default_client: demo
+
+clients:
+  demo:
+    name: Demo / development
+    modules: [person, vehicle, fire_smoke, crowd]
+
+  # A warehouse: people and goods, no PPE rules
+  acme_warehouse:
+    name: Acme Warehouse
+    modules: [person, vehicle, fire_smoke, crowd]
+
+  # A construction site: PPE is the whole point
+  buildco_site:
+    name: BuildCo Site 4
+    modules: [person, ppe, fire_smoke, activity_fall]
+
+  # A public space: crowd and incidents, no PPE
+  metro_station:
+    name: Metro Station
+    modules: [person, crowd, fight, activity_fall, face]
+
+  everything:
+    name: All modules (testing)
+    modules: [person, vehicle, ppe, fire_smoke, crowd, face, fight, activity_fall]

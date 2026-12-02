@@ -28,7 +28,7 @@ def download(url: str, dest: Path, attempts: int = 30) -> None:
     done = tmp.stat().st_size if tmp.exists() else 0
     total = None
     for attempt in range(1, attempts + 1):
-        headers = {"User-Agent": "seesaw-ai/1.0"}
+        headers = {"User-Agent": "netra-ai/1.0"}
         if done:
             headers["Range"] = f"bytes={done}-"
         try:

@@ -35,3 +35,6 @@ api_keys.txt
 
 # uploaded videos and their annotated copies
 uploads/
+
+# local preview images
+surveillance-ai/preview/

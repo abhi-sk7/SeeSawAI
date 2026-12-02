@@ -1,0 +1,7 @@
+# Runtime: what the machine watching the cameras needs. No torch, no ultralytics.
+opencv-contrib-python>=4.8
+numpy>=1.24
+PyYAML>=6.0
+
+# Training only, and only on a machine with a GPU (Colab):
+#   pip install ultralytics

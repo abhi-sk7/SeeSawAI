@@ -1,0 +1,58 @@
+key: fire_smoke
+name: Fire / Smoke Detection
+description: Flames and smoke, with temporal confirmation so a sunset is not an alarm.
+task: detection
+
+weights: models/fire_smoke.onnx
+model_version: v1
+input_size: 416          # fire regions are large; 416 is twice as fast as 640 and loses little
+conf: 0.40
+nms: 0.45
+classes: [fire, smoke]
+
+every_n_frames: 2
+priority: 1              # highest alongside person: a fire alert must not wait on a queue
+
+datasets:
+  # The one clean commercial dataset in the whole platform: 100,000 images, CC BY 4.0.
+  # Start here - weights trained on this alone can be sold.
+  - name: fasdd
+    path: data/raw/fasdd
+    commercial: true
+    licence: CC BY 4.0
+    url: https://essd.copernicus.org/preprints/essd-2022-394/
+    source_classes: [fire, smoke]
+    class_map: {fire: fire, smoke: smoke}
+
+  # Distant wildfire smoke from fixed cameras - the hard case FASDD has least of, and the one
+  # where early detection is worth the most.
+  - name: figlib
+    path: data/raw/figlib
+    commercial: false
+    licence: research
+    url: https://github.com/aiformankind/wildfire-smoke-dataset
+    source_classes: [smoke]
+    class_map: {smoke: smoke}
+
+  # Negatives. Not optional: without them the model alerts on every sunset and every cloud.
+  # Put sunsets, fog, steam, dust, headlights and orange clothing here with empty label files.
+  - name: site_negatives
+    path: data/raw/fire_negatives
+    commercial: true
+    licence: owned
+    source_classes: []
+    class_map: {}
+
+confirm:
+  hits: 4                # a region must be detected in 4 of the last 8 frames...
+  window: 8              # ...before anybody is told
+  cooldown: 15.0         # seconds between repeats of the same alert
+
+training:
+  base_model: yolo11n.pt
+  epochs: 60
+  batch: 32
+  imgsz: 416
+  patience: 15
+  augment: {hsv_h: 0.015, hsv_s: 0.8, hsv_v: 0.6, fliplr: 0.5, degrees: 3, scale: 0.5,
+            mosaic: 1.0, close_mosaic: 10}
