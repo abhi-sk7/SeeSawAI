@@ -128,7 +128,7 @@ def make_handler(camera: DemoCamera):
                     return
             elif self.path == "/":
                 body = (b"<html><body style='background:#222;color:#ddd;font-family:sans-serif'>"
-                        b"<h3>Netra AI demo camera</h3><p>Stream: <code>/video</code></p>"
+                        b"<h3>Surveillance AI demo camera</h3><p>Stream: <code>/video</code></p>"
                         b"<img src='/video' width='640'></body></html>")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")

@@ -88,7 +88,7 @@ class ApiTest(unittest.TestCase):
         page = self.client.get("/")
         self.assertEqual(page.status_code, 200)
         self.assertIn("text/html", page.headers["content-type"])
-        self.assertIn("Netra AI", page.text)
+        self.assertIn("Surveillance AI", page.text)
 
         body = self.client.get("/samples").json()
         listing = body["samples"]

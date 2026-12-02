@@ -176,7 +176,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="Netra AI API",
+    title="Surveillance AI API",
     version="1.2.0",
     description="Live CCTV monitoring: cameras, tracking, zone alerts and an MJPEG stream. "
                 "Protected by API keys once any key exists (see make_api_key.py).",
@@ -256,7 +256,7 @@ def start_camera_worker(camera_id: str, source: str, every_n: int = 2, width: in
 def health() -> Dict[str, Any]:
     return {
         "status": "ok",
-        "service": "netra-ai",
+        "service": "surveillance-ai",
         "features": [
             "person_detection", "face_detection", "tracking",
             "restricted_area", "industrial_safety", "loitering", "crowd", "wrong_direction",

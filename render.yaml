@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: netra-ai
+    name: surveillance-ai
     runtime: docker
     plan: free
     healthCheckPath: /health

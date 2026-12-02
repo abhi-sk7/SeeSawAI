@@ -1,4 +1,4 @@
-# Netra AI
+# Surveillance AI
 
 Real-time CCTV monitoring on top of OpenCV. One pipeline handles a video file, a phone camera
 (DroidCam / IP Webcam) or an RTSP CCTV camera:

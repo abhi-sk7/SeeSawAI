@@ -32,7 +32,7 @@ VIDEO_URLS = {
 
 
 def fetch(url: str, target: Path) -> None:
-    request = urllib.request.Request(url, headers={"User-Agent": "netra-ai/1.0"})
+    request = urllib.request.Request(url, headers={"User-Agent": "surveillance-ai/1.0"})
     with urllib.request.urlopen(request) as response, target.open("wb") as out:
         shutil.copyfileobj(response, out)
 

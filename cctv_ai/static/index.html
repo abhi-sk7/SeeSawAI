@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Netra AI</title>
+<title>Surveillance AI</title>
 <link rel="icon" href="data:,">
 <style>
   :root { --bg:#0f1115; --panel:#181b22; --line:#2a2f3a; --text:#e6e8ee; --muted:#8b93a7; --accent:#4f8cff; --ok:#3ecf8e; --warn:#f5a623; --danger:#ff4d4f; }
@@ -81,7 +81,7 @@
 </head>
 <body>
 <header>
-  <div><h1>Netra AI</h1><div class="sub" id="status">checking server...</div></div>
+  <div><h1>Surveillance AI</h1><div class="sub" id="status">checking server...</div></div>
   <div class="tabs">
     <button id="tab-image" class="active">Image</button>
     <button id="tab-video">Video</button>
@@ -255,15 +255,15 @@
 
   // ---- API key (kept in this browser only) ----
   const keyInput = $('apikey');
-  try { keyInput.value = localStorage.getItem('netra_api_key') || ''; } catch (e) {}
+  try { keyInput.value = localStorage.getItem('surveillance_api_key') || ''; } catch (e) {}
   keyInput.addEventListener('change', () => {
-    try { localStorage.setItem('netra_api_key', keyInput.value.trim()); } catch (e) {}
+    try { localStorage.setItem('surveillance_api_key', keyInput.value.trim()); } catch (e) {}
     boot();
   });
   const key = () => keyInput.value.trim();
   const detSel = $('detector');
-  try { detSel.value = localStorage.getItem('netra_detector') || 'auto'; } catch (e) {}
-  detSel.onchange = () => { try { localStorage.setItem('netra_detector', detSel.value); } catch (e) {} if (currentBlob) analyze(currentBlob, currentName); };
+  try { detSel.value = localStorage.getItem('surveillance_detector') || 'auto'; } catch (e) {}
+  detSel.onchange = () => { try { localStorage.setItem('surveillance_detector', detSel.value); } catch (e) {} if (currentBlob) analyze(currentBlob, currentName); };
   const detectorChoice = () => detSel.value || 'auto';
   const headers = () => (key() ? { 'X-API-Key': key() } : {});
   const withKey = (url) => (key() ? url + (url.includes('?') ? '&' : '?') + 'api_key=' + encodeURIComponent(key()) : url);
@@ -299,12 +299,12 @@
   // ---- feature chips ----
   let catalog = [], selected = new Set();
   const selectedList = () => catalog.filter((f) => selected.has(f.key)).map((f) => f.key);
-  const saveSel = () => { try { localStorage.setItem('netra_features', JSON.stringify([...selected])); } catch (e) {} };
+  const saveSel = () => { try { localStorage.setItem('surveillance_features', JSON.stringify([...selected])); } catch (e) {} };
 
   async function loadFeatures() {
     try { catalog = (await (await api('/features')).json()).features; } catch (e) { return; }
     let saved = null;
-    try { saved = JSON.parse(localStorage.getItem('netra_features') || 'null'); } catch (e) {}
+    try { saved = JSON.parse(localStorage.getItem('surveillance_features') || 'null'); } catch (e) {}
     selected = new Set(catalog.filter((f) => f.status !== 'planned' && (Array.isArray(saved) ? saved.includes(f.key) : f.default_on)).map((f) => f.key));
     renderFeatures();
   }
